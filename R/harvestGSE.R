@@ -86,50 +86,70 @@
     .map_entity(ent, "Platform", .GPL_COLS,
                 num_cols = c("data_row_count"), acc_col = "gpl")
 
-## ---- harvest one series ----------------------------------------------------
-## returns list(gse=1-row list, gsm=list of rows, gse_gsm=chr GSMs, gse_gpl=chr GPLs)
-.harvest_one <- function(acc, api_key) {
-    self <- parseGeoSoft(.geo_get(acc, "self"))
-    ser  <- Filter(function(e) e$type == "SERIES", self)
-    if (!length(ser)) stop("No SERIES record for ", acc)
-    ser <- ser[[1]]
-    gse_row <- .soft_to_gse(ser)
-
-    ## the series lists one !Series_sample_id per sample; use it to detect a
-    ## truncated targ=gsm response (large series can drop the connection) and
-    ## retry rather than silently store an incomplete sample set.
+## assemble a harvest record from parsed SOFT entities (source-independent).
+## Verifies the sample count against the series' declared !Series_sample_id to
+## catch a truncated fetch. Returns platform rows too when present (FTP includes
+## the ^PLATFORM record; the CGI self/gsm views do not).
+.assemble_record <- function(acc, ser, smp, plt = list()) {
     expected <- unique(.vals(ser, "Series_sample_id"))
-    gsm_rows <- NULL
-    for (t in seq_len(3L)) {
-        Sys.sleep(.EUTILS_PAUSE(api_key))
-        smp <- Filter(function(e) e$type == "SAMPLE", parseGeoSoft(.geo_get(acc, "gsm")))
-        if (!length(expected) || length(smp) == length(expected)) {
-            gsm_rows <- lapply(smp, .soft_to_gsm); break
-        }
-    }
-    if (is.null(gsm_rows))
+    if (length(expected) && length(smp) != length(expected))
         stop(sprintf("%s: got %d samples, expected %d (truncated fetch)",
                      acc, length(smp), length(expected)))
-
-    gsms <- vapply(gsm_rows, function(r) r$gsm, character(1))
-    gpls <- unique(.vals(ser, "Series_platform_id"))
-
-    list(gse = gse_row, gsm = gsm_rows,
-         gse_gsm = gsms, gse_gpl = gpls, accession = acc)
+    gsm_rows <- lapply(smp, .soft_to_gsm)
+    list(gse = .soft_to_gse(ser),
+         gsm = gsm_rows,
+         gpl = lapply(plt, .soft_to_gpl),
+         gse_gsm = vapply(gsm_rows, function(r) r$gsm, character(1)),
+         gse_gpl = unique(.vals(ser, "Series_platform_id")),
+         accession = acc)
 }
 
+## ---- harvest one series, FTP (one gzipped family.soft: series+samples+platform)
+.harvest_one_ftp <- function(acc) {
+    ents <- parseGeoSoft(.geo_get_ftp(acc))
+    ser  <- Filter(function(e) e$type == "SERIES", ents)
+    if (!length(ser)) stop("No SERIES record for ", acc)
+    .assemble_record(acc,
+        ser[[1]],
+        Filter(function(e) e$type == "SAMPLE", ents),
+        Filter(function(e) e$type == "PLATFORM", ents))
+}
+
+## ---- harvest one series, CGI (targ=self + retried targ=gsm) -----------------
+.harvest_one_cgi <- function(acc, api_key) {
+    ser <- Filter(function(e) e$type == "SERIES", parseGeoSoft(.geo_get(acc, "self")))
+    if (!length(ser)) stop("No SERIES record for ", acc)
+    ser <- ser[[1]]
+    expected <- unique(.vals(ser, "Series_sample_id"))
+    smp <- NULL
+    for (t in seq_len(3L)) {                       # retry truncated sample fetch
+        Sys.sleep(.EUTILS_PAUSE(api_key))
+        s <- Filter(function(e) e$type == "SAMPLE", parseGeoSoft(.geo_get(acc, "gsm")))
+        if (!length(expected) || length(s) == length(expected)) { smp <- s; break }
+    }
+    if (is.null(smp))
+        stop(sprintf("%s: truncated targ=gsm fetch", acc))
+    .assemble_record(acc, ser, smp)               # CGI self/gsm carry no platform
+}
+
+.harvest_one <- function(acc, api_key, source = "ftp")
+    if (source == "ftp") .harvest_one_ftp(acc) else .harvest_one_cgi(acc, api_key)
+
 ## ---- public: harvest many series ------------------------------------------
-harvestGSE <- function(accessions, api_key = Sys.getenv("NCBI_API_KEY"),
-                       verbose = TRUE) {
+## source="ftp" (default) fetches one gzipped family.soft per series from the GEO
+## FTP mirror -- preferred for bulk. source="cgi" uses the throttled web service.
+harvestGSE <- function(accessions, source = c("ftp", "cgi"),
+                       api_key = Sys.getenv("NCBI_API_KEY"), verbose = TRUE) {
+    source <- match.arg(source)
     out <- vector("list", length(accessions))
     for (i in seq_along(accessions)) {
         acc <- accessions[i]
-        out[[i]] <- tryCatch(.harvest_one(acc, api_key), error = function(e) {
+        out[[i]] <- tryCatch(.harvest_one(acc, api_key, source), error = function(e) {
             if (verbose) message("  ! ", acc, ": ", conditionMessage(e)); NULL
         })
         if (verbose && (i %% 50 == 0 || i == length(accessions)))
             message(sprintf("  harvested %d / %d series", i, length(accessions)))
-        Sys.sleep(.EUTILS_PAUSE(api_key))
+        if (source == "cgi") Sys.sleep(.EUTILS_PAUSE(api_key))
     }
     Filter(Negate(is.null), out)
 }
