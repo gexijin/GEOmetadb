@@ -1,0 +1,1 @@
+The goal of this porject is to update the GEOmetadb bioconductor package by including scripts to update the database (sqlite). The current data is updated to 2024. We should keep this package functional. 

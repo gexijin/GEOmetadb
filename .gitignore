@@ -1,3 +1,6 @@
+# macOS
+.DS_Store
+
 # History files
 .Rhistory
 
@@ -12,5 +15,13 @@
 .Rproj.user
 vignettes/GEOmetadb_cache
 GEOmetadb.Rproj
-.Rbuildignore
 vignettes/GEOmetadb.sqlite.gz
+
+# Local working copy of the database (too large to commit)
+data/*.sqlite
+data/*.sqlite.gz
+GEOmetadb.sqlite
+
+# Claude Code local settings
+.claude/settings.local.json
+memory/

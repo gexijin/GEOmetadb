@@ -1,0 +1,7 @@
+^data$
+^tests$
+^memory$
+^CLAUDE\.md$
+^\.claude$
+^scratchpad$
+^.*\.Rproj$
