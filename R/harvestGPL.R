@@ -14,8 +14,15 @@ harvestGPL <- function(accessions, api_key = Sys.getenv("NCBI_API_KEY"),
     for (i in seq_along(accessions)) {
         acc <- accessions[i]
         out[[i]] <- tryCatch({
+            ## targ=self lists EVERY sample/series ever run on the platform -- 100k+
+            ## lines for common platforms (e.g. GPL17021 ~= 326k), which we do not
+            ## store and which would choke parseGeoSoft. Drop those cross-refs and
+            ## keep only the platform header.
+            lines <- strsplit(.geo_get(acc, "self"), "\n", fixed = TRUE)[[1]]
+            lines <- lines[!startsWith(lines, "!Platform_sample_id") &
+                           !startsWith(lines, "!Platform_series_id")]
             ent <- Filter(function(e) e$type == "PLATFORM",
-                          parseGeoSoft(.geo_get(acc, "self")))
+                          parseGeoSoft(paste(lines, collapse = "\n")))
             if (!length(ent)) stop("no PLATFORM record")
             .soft_to_gpl(ent[[1]])
         }, error = function(e) {

@@ -14,7 +14,7 @@
 .EUTILS_PAUSE <- function(api_key) if (nzchar(api_key)) 0.11 else 0.34
 
 .geo_get <- function(acc, targ, tries = 5L) {
-    op <- options(timeout = 600); on.exit(options(op))   # large series > default 60s
+    op <- options(timeout = 120); on.exit(options(op))   # per-request transfer cap
     u <- sprintf(paste0("https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi",
                         "?acc=%s&targ=%s&form=text&view=brief"), acc, targ)
     for (i in seq_len(tries)) {

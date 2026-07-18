@@ -2,13 +2,27 @@
 # run_update_stream.R -- STREAMING harvest of new GSE series into a working copy
 # of the GEOmetadb database. Prototype alternative to run_update.R.
 #
-#   Rscript inst/scripts/run_update_stream.R [TARGET] [CORES] [TIMEOUT] [FLUSH] [SKIP] [INTERVAL]
+#   Rscript inst/scripts/run_update_stream.R [TARGET] [CORES] [TIMEOUT] [FLUSH] [SKIP] [INTERVAL] [SOURCE]
 #     TARGET   series to LOAD before stopping                (default 300)
 #     CORES    persistent harvest workers (peak concurrency) (default 4)
 #     TIMEOUT  per-series wall-clock cap, seconds            (default 120)
 #     FLUSH    series buffered per DB commit                 (default 30)
-#     SKIP     newest N accessions to avoid (FTP frontier)   (default 3000)
+#     SKIP     newest N accessions to avoid (FTP frontier)   (default 500)
 #     INTERVAL min seconds between requests to NCBI          (default 1)
+#     SOURCE   "ftp" (bulk) | "cgi" (backup pass)            (default ftp)
+#
+# CGI BACKUP PASS -----------------------------------------------------------
+# The FTP run records every failed accession to failed.txt. Some fail because
+# they are public but not yet on the FTP mirror (the SKIP frontier / scattered
+# 404s) or hit a transient reset -- all recoverable via the GEO acc.cgi service,
+# which reads the live database and returns metadata WITHOUT data tables. Run a
+# second, gentler pass over those accessions:
+#     GEO_WORKLIST=$SCRATCH_DIR/failed.txt \
+#       Rscript inst/scripts/run_update_stream.R 100000 3 120 30 500 3 cgi
+# CGI is throttled (the NCBI key does not apply), so use low CORES + larger
+# INTERVAL. The CGI path fetches series+samples only; referenced-but-absent
+# platforms are backfilled via harvestGPL. Embargoed series stay unavailable
+# everywhere until released.
 #
 # BE POLITE TO NCBI ---------------------------------------------------------
 # The main process hands out at most one task per INTERVAL seconds, so requests
@@ -49,8 +63,9 @@ TARGET   <- if (length(a) >= 1) as.integer(a[1]) else 300L
 CORES    <- if (length(a) >= 2) as.integer(a[2]) else 4L
 TIMEOUT  <- if (length(a) >= 3) as.numeric(a[3]) else 120
 FLUSH    <- if (length(a) >= 4) as.integer(a[4]) else 30L
-SKIP     <- if (length(a) >= 5) as.integer(a[5]) else 3000L
+SKIP     <- if (length(a) >= 5) as.integer(a[5]) else 500L
 INTERVAL <- if (length(a) >= 6) as.numeric(a[6]) else 1
+SOURCE   <- if (length(a) >= 7) a[7] else "ftp"   # "ftp" (bulk) | "cgi" (backup pass)
 MAXBACKOFF <- 60                       # ceiling on the adaptive request spacing (s)
 POOL     <- as.integer(TARGET * 2.5)   # candidates to enqueue (buffer for 404s + stragglers)
 
@@ -59,6 +74,7 @@ list_file <- file.path(scratch, "new_gse.txt")
 done_file <- file.path(scratch, "harvested_done.txt")
 log_file  <- file.path(scratch, "update_stream.log")
 timing_file <- file.path(scratch, "timing.csv")   # per-series diagnostics
+failed_file <- file.path(scratch, "failed.txt")   # accessions that failed this run
 db_src    <- file.path("data", "GEOmetadb.sqlite")
 ## GEO_UPDATE_DB overrides the write target -- point it at a throwaway schema-only
 ## DB for tests so trial runs never touch the real working copy.
@@ -88,15 +104,25 @@ con <- dbConnect(SQLite(), db_out)
 dbExecute(con, "PRAGMA journal_mode=WAL")     # writer doesn't block readers; faster commits
 dbExecute(con, "PRAGMA synchronous=NORMAL")
 
-## ---- candidate worklist: newest-available first, minus already-done/in-DB --
-all_acc <- readLines(list_file)
-avail   <- head(all_acc, max(0L, length(all_acc) - SKIP))
-cand    <- rev(tail(avail, POOL))
+## ---- candidate worklist ---------------------------------------------------
+## Default (FTP): newest-available first, minus SKIP frontier. GEO_WORKLIST (used
+## by the CGI backup pass) overrides it with an explicit accession list, e.g.
+## the FTP run's failed.txt plus the skipped frontier. Either way we drop series
+## already loaded (done/in-DB) so re-runs resume.
+worklist_file <- Sys.getenv("GEO_WORKLIST", unset = "")
+if (nzchar(worklist_file)) {
+    cand <- unique(readLines(worklist_file))
+} else {
+    all_acc <- readLines(list_file)
+    avail   <- head(all_acc, max(0L, length(all_acc) - SKIP))
+    cand    <- rev(tail(avail, POOL))
+}
 done    <- if (file.exists(done_file)) readLines(done_file) else character(0)
 present <- .present(con, "gse", "gse", cand)
 todo    <- setdiff(cand, c(done, present))
-logmsg("goal=%d loaded; candidates=%d, to try=%d (cores=%d, timeout=%.0fs, flush=%d, skip=%d)",
-       TARGET, length(cand), length(todo), CORES, TIMEOUT, FLUSH, SKIP)
+logmsg("source=%s goal=%d; candidates=%d, to try=%d (cores=%d, timeout=%.0fs, flush=%d, skip=%d%s)",
+       SOURCE, TARGET, length(cand), length(todo), CORES, TIMEOUT, FLUSH, SKIP,
+       if (nzchar(worklist_file)) sprintf(", worklist=%s", basename(worklist_file)) else "")
 if (!file.exists(timing_file))
     cat("acc,status,n_samples,gz_bytes,meta_lines,net_secs,gunzip_secs,parse_secs,task_secs,tries,resets,err\n",
         file = timing_file)
@@ -113,29 +139,36 @@ push_task <- function(acc) ctrl$push(
             for (f in files) sys.source(f, envir = .GlobalEnv)
         d <- function(a, b) as.numeric(difftime(b, a, units = "secs"))
         tryCatch({
-            txt <- .geo_get_ftp(acc); t1 <- Sys.time()   # net+gunzip timed inside via attrs
-            ents <- parseGeoSoft(txt)
-            ser  <- Filter(function(e) e$type == "SERIES", ents)
-            if (!length(ser)) stop("No SERIES record for ", acc)
-            rec  <- .assemble_record(acc, ser[[1]],
-                        Filter(function(e) e$type == "SAMPLE", ents),
-                        Filter(function(e) e$type == "PLATFORM", ents))
-            t2 <- Sys.time()                             # parse+assemble
-            list(rec = rec, diag = list(acc = acc, ok = TRUE,
-                 n_samples = length(rec$gsm),
-                 gz_bytes  = as.numeric(attr(txt, "gz_bytes")),
-                 meta_lines = as.numeric(attr(txt, "meta_lines")),
-                 net_secs  = as.numeric(attr(txt, "net_secs")),
-                 gunzip_secs = as.numeric(attr(txt, "gunzip_secs")),
-                 parse_secs = d(t1, t2),
-                 tries = as.integer(attr(txt, "tries")),
-                 resets = as.integer(attr(txt, "resets")), err = ""))
+            if (SOURCE == "cgi") {
+                t0 <- Sys.time()                         # backup path: metadata via CGI,
+                rec <- .harvest_one_cgi(acc, key)        # no data tables, no platform record
+                list(rec = rec, diag = list(acc = acc, ok = TRUE, n_samples = length(rec$gsm),
+                     gz_bytes = NA, meta_lines = NA, net_secs = NA, gunzip_secs = NA,
+                     parse_secs = d(t0, Sys.time()), tries = NA, resets = NA, err = ""))
+            } else {
+                txt <- .geo_get_ftp(acc); t1 <- Sys.time()   # net+gunzip timed inside via attrs
+                ents <- parseGeoSoft(txt)
+                ser  <- Filter(function(e) e$type == "SERIES", ents)
+                if (!length(ser)) stop("No SERIES record for ", acc)
+                rec  <- .assemble_record(acc, ser[[1]],
+                            Filter(function(e) e$type == "SAMPLE", ents),
+                            Filter(function(e) e$type == "PLATFORM", ents))
+                list(rec = rec, diag = list(acc = acc, ok = TRUE,
+                     n_samples = length(rec$gsm),
+                     gz_bytes  = as.numeric(attr(txt, "gz_bytes")),
+                     meta_lines = as.numeric(attr(txt, "meta_lines")),
+                     net_secs  = as.numeric(attr(txt, "net_secs")),
+                     gunzip_secs = as.numeric(attr(txt, "gunzip_secs")),
+                     parse_secs = d(t1, Sys.time()),
+                     tries = as.integer(attr(txt, "tries")),
+                     resets = as.integer(attr(txt, "resets")), err = ""))
+            }
         }, error = function(e) list(rec = NULL, diag = list(acc = acc, ok = FALSE,
                  n_samples = NA, gz_bytes = NA, meta_lines = NA, net_secs = NA,
                  gunzip_secs = NA, parse_secs = NA, tries = NA, resets = NA,
                  err = conditionMessage(e))))
     },
-    data = list(acc = acc, files = r_files),
+    data = list(acc = acc, files = r_files, SOURCE = SOURCE, key = Sys.getenv("NCBI_API_KEY")),
     name = acc,
     seconds_timeout = TIMEOUT)
 
@@ -149,6 +182,21 @@ flush <- function() {
     gpl_rows <- unlist(lapply(buf, `[[`, "gpl"), recursive = FALSE)
     if (length(gpl_rows))
         gpl_rows <- gpl_rows[!duplicated(vapply(gpl_rows, function(x) x$gpl, character(1)))]
+    ## CGI records carry no platform record, so a referenced brand-new GPL would
+    ## have no gpl-table row. Backfill any GPL referenced here but absent from both
+    ## this batch and the DB (fetched via CGI targ=self).
+    if (SOURCE == "cgi") {
+        have <- if (length(gpl_rows)) vapply(gpl_rows, function(x) x$gpl, "") else character(0)
+        ref <- unique(unlist(lapply(buf, function(r) c(r$gse_gpl,
+            unlist(lapply(r$gsm, function(x) if (is.na(x$gpl)) character(0)
+                          else strsplit(x$gpl, .JOIN, fixed = TRUE)[[1]]))))))
+        ref  <- ref[!is.na(ref) & nzchar(ref)]
+        need <- setdiff(ref, c(have, .present(con, "gpl", "gpl", ref)))
+        if (length(need)) {
+            extra <- tryCatch(harvestGPL(need, verbose = FALSE), error = function(e) list())
+            if (length(extra)) gpl_rows <- c(gpl_rows, extra)
+        }
+    }
     n <- tryCatch(loadHarvest(con, buf, gpl_rows, verbose = FALSE),
                   error = function(e) { logmsg("  load error: %s", conditionMessage(e)); -1L })
     if (n >= 0) {
@@ -210,6 +258,7 @@ while (tot_series < TARGET && (idx <= n_todo || (idx - 1L) > done_n)) {
             if (cur_int > INTERVAL) cur_int <- max(INTERVAL, cur_int * 0.8)  # recover
         } else {
             skipped <- skipped + 1L
+            cat(dg$acc, "\n", file = failed_file, append = TRUE, sep = "")   # for CGI backup pass
             if (is_transient(dg$err)) {
                 cur_int <- min(MAXBACKOFF, max(cur_int * 2, INTERVAL * 2))   # back off
                 backoffs <- backoffs + 1L
