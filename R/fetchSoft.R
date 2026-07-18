@@ -29,22 +29,46 @@
 .geo_get_ftp <- function(acc, tries = 4L) {
     op <- options(timeout = 600); on.exit(options(op))
     u <- .ftp_soft_url(acc)
-    ## one attempt: pull the raw .gz (measuring compressed size + network time),
-    ## then decompress in memory (measuring gunzip time + decompressed size).
-    ## Separating the two lets the timing log distinguish a slow *download* from a
-    ## file that merely *expands* hugely (inline data tables). Sizes/times ride
-    ## back as attributes; string callers (parseGeoSoft) ignore them.
+    ## Keep only metadata/entity lines (start with ! or ^) and DROP inline data
+    ## tables -- 99%+ of big array files, and parseGeoSoft discards them anyway.
+    ## A gzip|grep pipe does the inflate+filter in C so R only reads the few hundred
+    ## metadata lines (~50x faster than reading every data-table row into R). Falls
+    ## back to a chunked pure-R filter where gzip/grep are absent (e.g. Windows).
+    have_pipe <- nzchar(Sys.which("gzip")) && nzchar(Sys.which("grep"))
+    ## portable path: decompress in R, keep only metadata lines. Chunked so a big
+    ## file (Windows fallback) never builds a multi-GB string.
+    filter_mem <- function(raw) {
+        rc <- gzcon(rawConnection(raw, "rb")); on.exit(try(close(rc), silent = TRUE), add = TRUE)
+        out <- list()
+        repeat { ch <- readLines(rc, n = 100000L, warn = FALSE); if (!length(ch)) break
+                 k <- ch[startsWith(ch, "!") | startsWith(ch, "^")]
+                 if (length(k)) out[[length(out) + 1L]] <- k }
+        unlist(out, use.names = FALSE)
+    }
+    ## fast path for big files: let C tools do the inflate+filter so R only reads
+    ## the few hundred metadata lines instead of millions of data-table rows.
+    filter_pipe <- function(raw) {
+        tf <- tempfile(fileext = ".gz"); on.exit(unlink(tf), add = TRUE); writeBin(raw, tf)
+        p <- pipe(sprintf("gzip -dc %s | grep '^[!^]'", shQuote(tf)), open = "rt")
+        on.exit(try(close(p), silent = TRUE), add = TRUE)
+        readLines(p, warn = FALSE)
+    }
+    ## one attempt: download the .gz (measuring compressed size + network time),
+    ## then inflate + keep only metadata/entity lines (! or ^), dropping inline
+    ## data tables that parseGeoSoft discards anyway. Small files decompress in R
+    ## (no process spawn); big files use the gzip|grep pipe. Times/sizes ride back
+    ## as attributes; parseGeoSoft ignores them.
     attempt <- function() {
         con <- url(u, open = "rb"); on.exit(try(close(con), silent = TRUE), add = TRUE)
         t_a <- Sys.time()
         raw <- readBin(con, "raw", n = 2000000000L)          # whole .gz (files << 2GB)
         close(con)
         t_b <- Sys.time()
-        rc <- gzcon(rawConnection(raw, "rb")); on.exit(try(close(rc), silent = TRUE), add = TRUE)
-        s <- paste(readLines(rc, warn = FALSE), collapse = "\n")
+        meta <- if (length(raw) > 5000000L && have_pipe) filter_pipe(raw) else filter_mem(raw)
+        s <- paste(meta, collapse = "\n")
         t_c <- Sys.time()
         attr(s, "gz_bytes")    <- length(raw)                       # compressed download
-        attr(s, "raw_bytes")   <- nchar(s, type = "bytes")         # decompressed text
+        attr(s, "meta_lines")  <- length(meta)                     # metadata lines kept
         attr(s, "net_secs")    <- as.numeric(difftime(t_b, t_a, units = "secs"))
         attr(s, "gunzip_secs") <- as.numeric(difftime(t_c, t_b, units = "secs"))
         s

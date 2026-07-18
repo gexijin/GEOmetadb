@@ -98,7 +98,7 @@ todo    <- setdiff(cand, c(done, present))
 logmsg("goal=%d loaded; candidates=%d, to try=%d (cores=%d, timeout=%.0fs, flush=%d, skip=%d)",
        TARGET, length(cand), length(todo), CORES, TIMEOUT, FLUSH, SKIP)
 if (!file.exists(timing_file))
-    cat("acc,status,n_samples,gz_bytes,raw_bytes,net_secs,gunzip_secs,parse_secs,task_secs,tries,resets,err\n",
+    cat("acc,status,n_samples,gz_bytes,meta_lines,net_secs,gunzip_secs,parse_secs,task_secs,tries,resets,err\n",
         file = timing_file)
 logmsg("per-series timing -> %s", timing_file)
 
@@ -124,14 +124,14 @@ push_task <- function(acc) ctrl$push(
             list(rec = rec, diag = list(acc = acc, ok = TRUE,
                  n_samples = length(rec$gsm),
                  gz_bytes  = as.numeric(attr(txt, "gz_bytes")),
-                 raw_bytes = as.numeric(attr(txt, "raw_bytes")),
+                 meta_lines = as.numeric(attr(txt, "meta_lines")),
                  net_secs  = as.numeric(attr(txt, "net_secs")),
                  gunzip_secs = as.numeric(attr(txt, "gunzip_secs")),
                  parse_secs = d(t1, t2),
                  tries = as.integer(attr(txt, "tries")),
                  resets = as.integer(attr(txt, "resets")), err = ""))
         }, error = function(e) list(rec = NULL, diag = list(acc = acc, ok = FALSE,
-                 n_samples = NA, gz_bytes = NA, raw_bytes = NA, net_secs = NA,
+                 n_samples = NA, gz_bytes = NA, meta_lines = NA, net_secs = NA,
                  gunzip_secs = NA, parse_secs = NA, tries = NA, resets = NA,
                  err = conditionMessage(e))))
     },
@@ -172,7 +172,7 @@ w_timing <- function(dg, task_secs) {
                                formatC(x, format = "f", digits = dp)
     cat(sprintf('%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"%s"\n',
         dg$acc, if (isTRUE(dg$ok)) "ok" else "fail",
-        num(dg$n_samples, 0), num(dg$gz_bytes, 0), num(dg$raw_bytes, 0),
+        num(dg$n_samples, 0), num(dg$gz_bytes, 0), num(dg$meta_lines, 0),
         num(dg$net_secs), num(dg$gunzip_secs), num(dg$parse_secs),
         num(task_secs), num(dg$tries, 0), num(dg$resets, 0),
         gsub('"', "'", substr(if (is.null(dg$err)) "" else dg$err, 1, 120))),
@@ -199,7 +199,7 @@ while (tot_series < TARGET && (idx <= n_todo || (idx - 1L) > done_n)) {
         ## a crew-level timeout/crash carries no diag of its own -- synthesize one
         dg <- if (is.list(res) && !is.null(res$diag)) res$diag
               else list(acc = tk$name, ok = FALSE, n_samples = NA, gz_bytes = NA,
-                        raw_bytes = NA, net_secs = NA, gunzip_secs = NA, parse_secs = NA,
+                        meta_lines = NA, net_secs = NA, gunzip_secs = NA, parse_secs = NA,
                         tries = NA, resets = NA,
                         err = if (length(tk$error)) as.character(tk$error) else "worker died")
         w_timing(dg, tsec)

@@ -60,10 +60,13 @@ ok(!anyDuplicated(dbGetQuery(sc,"SELECT ID FROM gse")$ID), "gse IDs unique")
 
 ## ---- verify all six geoConvert edge types for one loaded series ------------
 t <- "GSE250000"
-edges <- dbGetQuery(sc, sprintf(
-    "SELECT from_acc,to_acc,to_type FROM geoConvert WHERE from_acc='%s' OR to_acc='%s'", t, t))
 gpl_t <- recs[[which(accs=="GSE250000")]]$gse_gpl[1]
 gsm_t <- recs[[which(accs=="GSE250000")]]$gsm[[1]]$gsm
+## fetch edges touching the series AND its sample/platform (GSM<->GPL edges touch
+## neither GSE endpoint, so scoping to the series alone would miss them)
+edges <- dbGetQuery(sc, sprintf(
+    "SELECT from_acc,to_acc,to_type FROM geoConvert WHERE from_acc IN ('%s','%s','%s') OR to_acc IN ('%s','%s','%s')",
+    t, gsm_t, gpl_t, t, gsm_t, gpl_t))
 ok(any(edges$from_acc==t & edges$to_type=="gsm"), "GSE->GSM edge")
 ok(any(edges$to_acc==t   & edges$to_type=="gse" & startsWith(edges$from_acc,"GSM")), "GSM->GSE edge")
 ok(any(edges$from_acc==t & edges$to_type=="gpl"), "GSE->GPL edge")

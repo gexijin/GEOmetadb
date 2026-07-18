@@ -15,7 +15,8 @@
 # A content mismatch on an UNCHANGED row, in a non-dynamic field, is a real BUG.
 
 suppressPackageStartupMessages(library(RSQLite))
-for (f in c("parseGeoSoft.R", "harvestGSE.R")) source(file.path("R", f))
+for (f in c("parseGeoSoft.R", "fetchSoft.R", "harvestGSE.R", "harvestGPL.R"))
+    source(file.path("R", f))
 
 db_file <- file.path("data", "GEOmetadb.sqlite")
 gse_ids <- commandArgs(trailingOnly = TRUE)
