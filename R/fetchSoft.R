@@ -26,17 +26,20 @@
 ## download + gunzip a family.soft.gz into text, with bounded backoff. Tries are
 ## kept low: FTP is reliable, and an embargoed/absent series should fail fast
 ## rather than burn minutes of backoff during a bulk run.
-.geo_get_ftp <- function(acc, tries = 3L) {
+.geo_get_ftp <- function(acc, tries = 4L) {
     op <- options(timeout = 600); on.exit(options(op))
     u <- .ftp_soft_url(acc)
+    last_err <- "unknown error"
     for (i in seq_len(tries)) {
         txt <- tryCatch({
             con <- gzcon(url(u, open = "rb"))
             on.exit(close(con), add = TRUE)
             paste(readLines(con, warn = FALSE), collapse = "\n")
-        }, error = function(e) NULL)
+        }, error = function(e) { last_err <<- conditionMessage(e); NULL })
         if (!is.null(txt) && nzchar(txt)) return(txt)
-        Sys.sleep(min(2^i, 8))
+        Sys.sleep(min(2^i, 8) + stats::runif(1, 0, 1))   # jitter avoids synchronized retries
     }
-    stop("FTP SOFT fetch failed after ", tries, " tries: ", acc)
+    ## keep the underlying cause (e.g. "Connection reset by peer") in the message
+    ## so callers can distinguish transient network stress from real 404s
+    stop(sprintf("FTP SOFT fetch failed after %d tries: %s (%s)", tries, acc, last_err))
 }

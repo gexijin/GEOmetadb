@@ -1,0 +1,201 @@
+#!/usr/bin/env Rscript
+# run_update_stream.R -- STREAMING harvest of new GSE series into a working copy
+# of the GEOmetadb database. Prototype alternative to run_update.R.
+#
+#   Rscript inst/scripts/run_update_stream.R [TARGET] [CORES] [TIMEOUT] [FLUSH] [SKIP] [INTERVAL]
+#     TARGET   series to LOAD before stopping                (default 300)
+#     CORES    persistent harvest workers (peak concurrency) (default 4)
+#     TIMEOUT  per-series wall-clock cap, seconds            (default 300)
+#     FLUSH    series buffered per DB commit                 (default 30)
+#     SKIP     newest N accessions to avoid (FTP frontier)   (default 3000)
+#     INTERVAL min seconds between requests to NCBI          (default 1)
+#
+# BE POLITE TO NCBI ---------------------------------------------------------
+# The main process hands out at most one task per INTERVAL seconds, so requests
+# to the GEO FTP mirror are spaced >= INTERVAL apart (a global rate cap of
+# 1/INTERVAL req/s, e.g. 1/s at the 1s default) regardless of worker count.
+# In-flight tasks are also capped at CORES, bounding PEAK concurrent connections
+# to CORES. A slow single-cell download occupies a background worker but does
+# NOT delay the paced dispatch of the next series -- straggler-immunity is kept.
+#
+# ADAPTIVE BACKOFF: when workers report transient network stress (connection
+# resets, timeouts, 5xx), the dispatcher doubles the current spacing (up to
+# MAXBACKOFF seconds), then decays it back toward INTERVAL as requests succeed.
+# So the pool automatically slows down when NCBI pushes back and speeds up again
+# once it recovers, rather than hammering through a rough patch.
+#
+# WHY THIS EXISTS -----------------------------------------------------------
+# run_update.R harvests each batch of 150 with mclapply, which is a *barrier*:
+# the batch cannot load until its slowest member finishes. One big single-cell
+# family.soft.gz then stalls 149 already-finished series (observed batches swing
+# from 41s to 33min for the same 150). This script removes the barrier with a
+# producer/consumer stream:
+#   * a persistent pool of crew workers harvests series concurrently and returns
+#     records as each one finishes (fast series never wait on slow ones);
+#   * the MAIN process is the SOLE SQLite writer -- it drains completed records
+#     and commits them in chunks. Honors "one writer at a time" by construction.
+#   * a slow single-cell series simply stays in flight in the background; when
+#     TARGET fast series are loaded we stop, cancelling any stragglers (they are
+#     re-harvested next run -- loadHarvest is idempotent, the DB is the state).
+#
+# crew workers are spawned PROCESSES (via mirai/nanonext), not forks, so the
+# macOS objc/CoreFoundation fork crash that plagues mclapply does not apply and
+# OBJC_DISABLE_INITIALIZE_FORK_SAFETY is unnecessary here.
+
+suppressPackageStartupMessages({ library(RSQLite); library(crew) })
+
+a       <- commandArgs(trailingOnly = TRUE)
+TARGET   <- if (length(a) >= 1) as.integer(a[1]) else 300L
+CORES    <- if (length(a) >= 2) as.integer(a[2]) else 4L
+TIMEOUT  <- if (length(a) >= 3) as.numeric(a[3]) else 300
+FLUSH    <- if (length(a) >= 4) as.integer(a[4]) else 30L
+SKIP     <- if (length(a) >= 5) as.integer(a[5]) else 3000L
+INTERVAL <- if (length(a) >= 6) as.numeric(a[6]) else 1
+MAXBACKOFF <- 60                       # ceiling on the adaptive request spacing (s)
+POOL     <- as.integer(TARGET * 2.5)   # candidates to enqueue (buffer for 404s + stragglers)
+
+scratch   <- Sys.getenv("SCRATCH_DIR", unset = tempdir())
+list_file <- file.path(scratch, "new_gse.txt")
+done_file <- file.path(scratch, "harvested_done.txt")
+log_file  <- file.path(scratch, "update_stream.log")
+db_src    <- file.path("data", "GEOmetadb.sqlite")
+## GEO_UPDATE_DB overrides the write target -- point it at a throwaway schema-only
+## DB for tests so trial runs never touch the real working copy.
+db_out    <- Sys.getenv("GEO_UPDATE_DB", unset = file.path("data", "GEOmetadb_update.sqlite"))
+r_files   <- normalizePath(file.path("R",
+    c("parseGeoSoft.R", "fetchSoft.R", "harvestGSE.R", "harvestGPL.R", "loadHarvest.R")))
+
+logmsg <- function(...) {
+    line <- sprintf("[%s] %s", format(Sys.time(), "%H:%M:%S"), sprintf(...))
+    cat(line, "\n"); cat(line, "\n", file = log_file, append = TRUE)
+}
+
+## the loader needs loadHarvest in the MAIN process (workers never touch the DB)
+invisible(lapply(r_files, source))
+
+## ---- working copy (never touch the source) --------------------------------
+if (!file.exists(db_out)) {
+    ## never clone the 18GB source onto a custom (test) target by accident
+    if (nzchar(Sys.getenv("GEO_UPDATE_DB")))
+        stop("GEO_UPDATE_DB points to a missing file: ", db_out,
+             "\n  create the throwaway first (schema-only), e.g.:",
+             "\n  sqlite3 data/GEOmetadb_update.sqlite '.schema' | sqlite3 ", db_out)
+    logmsg("copying %s -> %s (~18GB, one-time)...", db_src, db_out)
+    file.copy(db_src, db_out, overwrite = FALSE)
+}
+con <- dbConnect(SQLite(), db_out)
+dbExecute(con, "PRAGMA journal_mode=WAL")     # writer doesn't block readers; faster commits
+dbExecute(con, "PRAGMA synchronous=NORMAL")
+
+## ---- candidate worklist: newest-available first, minus already-done/in-DB --
+all_acc <- readLines(list_file)
+avail   <- head(all_acc, max(0L, length(all_acc) - SKIP))
+cand    <- rev(tail(avail, POOL))
+done    <- if (file.exists(done_file)) readLines(done_file) else character(0)
+present <- .present(con, "gse", "gse", cand)
+todo    <- setdiff(cand, c(done, present))
+logmsg("goal=%d loaded; candidates=%d, to try=%d (cores=%d, timeout=%.0fs, flush=%d, skip=%d)",
+       TARGET, length(cand), length(todo), CORES, TIMEOUT, FLUSH, SKIP)
+
+## ---- persistent worker pool ------------------------------------------------
+ctrl <- crew_controller_local(workers = CORES, seconds_idle = 60, tasks_max = 250L)
+ctrl$start()
+
+## dispatch one harvest task (workers source our code once, then reuse it)
+push_task <- function(acc) ctrl$push(
+    command = {
+        if (!exists(".harvest_one_ftp", envir = .GlobalEnv))
+            for (f in files) sys.source(f, envir = .GlobalEnv)
+        tryCatch(.harvest_one_ftp(acc),
+                 error = function(e) list(.harvest_error = conditionMessage(e)))
+    },
+    data = list(acc = acc, files = r_files),
+    name = acc,
+    seconds_timeout = TIMEOUT)
+
+## ---- interleaved paced dispatch + drain; MAIN process is the only writer ---
+## Requests are spaced >= INTERVAL apart and at most CORES are ever in flight.
+buf <- list(); tot_series <- 0L; tot_sm <- 0L; skipped <- 0L; done_n <- 0L
+slow <- data.frame(acc = character(0), sec = numeric(0))
+
+flush <- function() {
+    if (!length(buf)) return(invisible())
+    gpl_rows <- unlist(lapply(buf, `[[`, "gpl"), recursive = FALSE)
+    if (length(gpl_rows))
+        gpl_rows <- gpl_rows[!duplicated(vapply(gpl_rows, function(x) x$gpl, character(1)))]
+    n <- tryCatch(loadHarvest(con, buf, gpl_rows, verbose = FALSE),
+                  error = function(e) { logmsg("  load error: %s", conditionMessage(e)); -1L })
+    if (n >= 0) {
+        accs <- vapply(buf, function(r) r$accession, character(1))
+        cat(paste0(accs, "\n"), file = done_file, append = TRUE, sep = "")
+        tot_series <<- tot_series + n
+        tot_sm     <<- tot_sm + sum(vapply(buf, function(r) length(r$gsm), integer(1)))
+    }
+    buf <<- list()
+}
+
+## a failure message worth slowing down for (transient network stress), as
+## opposed to a permanent 404 (embargoed/withdrawn series -- just skip those)
+is_transient <- function(msg) grepl(
+    "reset|timed?\\s*out|timeout|recv failure|could not (resolve|connect)|refused|too slow|\\bssl\\b|50[023]",
+    msg, ignore.case = TRUE)
+
+t0 <- Sys.time()
+idx <- 1L; n_todo <- length(todo)
+cur_int <- INTERVAL; backoffs <- 0L         # adaptive request spacing
+last_push <- Sys.time() - cur_int           # allow the first dispatch immediately
+while (tot_series < TARGET && (idx <= n_todo || (idx - 1L) > done_n)) {
+    ## dispatch: >= cur_int since the last request, and < CORES already in flight
+    if (idx <= n_todo && ((idx - 1L) - done_n) < CORES &&
+        as.numeric(difftime(Sys.time(), last_push, units = "secs")) >= cur_int) {
+        push_task(todo[idx]); last_push <- Sys.time(); idx <- idx + 1L
+    }
+    ## drain whatever finished (non-blocking)
+    repeat {
+        tk <- ctrl$pop()
+        if (is.null(tk)) break
+        done_n <- done_n + 1L
+        res <- tk$result[[1]]
+        secs <- tryCatch(as.numeric(tk$seconds), error = function(e) NA_real_)
+        if (!is.na(secs) && secs >= 60)
+            slow <- rbind(slow, data.frame(acc = tk$name, sec = secs))
+        if (is.list(res) && !is.null(res$accession)) {
+            buf[[length(buf) + 1L]] <- res
+            if (cur_int > INTERVAL) cur_int <- max(INTERVAL, cur_int * 0.8)  # recover
+        } else {
+            skipped <- skipped + 1L
+            reason <- if (is.list(res) && !is.null(res$.harvest_error)) res$.harvest_error
+                      else as.character(tk$error)
+            if (is_transient(reason)) {
+                cur_int <- min(MAXBACKOFF, max(cur_int * 2, INTERVAL * 2))   # back off
+                backoffs <- backoffs + 1L
+                logmsg("  backoff %s (%s) -> spacing %.1fs", tk$name,
+                       substr(reason, 1, 60), cur_int)
+            } else {
+                logmsg("  skip %s: %s", tk$name, substr(reason, 1, 80))
+            }
+        }
+        if (length(buf) >= FLUSH) {
+            flush()
+            rate <- tot_series / max(1, as.numeric(difftime(Sys.time(), t0, units = "secs")))
+            logmsg("loaded %d series, %d samples | dispatched=%d done=%d skip=%d backoff=%d spacing=%.1fs (%.2f series/s)",
+                   tot_series, tot_sm, idx - 1L, done_n, skipped, backoffs, cur_int, rate)
+        }
+    }
+    Sys.sleep(0.2)                          # yield; the cur_int gate sets the true pace
+}
+flush()
+
+## ---- report + cleanup ------------------------------------------------------
+elapsed <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
+logmsg("STREAM DONE: %d series, %d samples in %.0fs (%.2f series/s); processed=%d skipped=%d backoffs=%d final_spacing=%.1fs",
+       tot_series, tot_sm, elapsed, tot_series / max(1, elapsed), done_n, skipped, backoffs, cur_int)
+if (nrow(slow)) {
+    slow <- slow[order(-slow$sec), ][seq_len(min(5, nrow(slow))), ]
+    logmsg("slowest series (ran in background, did not block the stream):")
+    for (i in seq_len(nrow(slow))) logmsg("    %s  %.0fs", slow$acc[i], slow$sec[i])
+}
+ctrl$terminate()
+dbExecute(con, "PRAGMA wal_checkpoint(TRUNCATE)")
+dbExecute(con, "PRAGMA journal_mode=DELETE")   # flush WAL and remove -wal/-shm sidecars
+dbDisconnect(con)
