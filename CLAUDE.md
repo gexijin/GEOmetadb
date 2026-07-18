@@ -66,13 +66,34 @@ functions are additive.
 - **`NCBI_API_KEY`** helps only E-utilities (discovery), not FTP. It lives in the
   user's **login** shell — pass it through explicitly:
   `export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')`.
-- **FTP frontier**: the newest ~2–3k series aren't on FTP yet (404), plus
-  scattered per-series 404s (embargoed/withdrawn). The orchestrator's `SKIP` arg
-  skips the newest N and it tolerates 404s (skip + log).
-- **macOS fork bug**: `mclapply` forks crash in objc/CoreFoundation during
-  libcurl init. Fix (already in `run_update.R` and required in the launch env):
-  `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`. Launch long runs detached, not via
-  a foreground `nohup &` (2-min tool timeouts SIGTERM it).
+- **FTP frontier**: the newest series may not be on FTP yet (404), plus scattered
+  per-series 404s (embargoed/withdrawn). `SKIP` skips the newest N; 404s are
+  tolerated (logged, recorded to `failed.txt`). The lag is now small (~hundreds,
+  not 3k — the newest accession was on FTP when last checked), so `SKIP=500` is
+  the current default; a genuinely-recent series that 404s on FTP is recovered by
+  the CGI backup pass (CGI reads the live DB).
+- **Data-table bloat (the big slowdown)**: `family.soft.gz` interleaves sample
+  metadata with per-sample data tables, and array/methylation series carry a huge
+  platform annotation table up front. A 6-sample array series can be ~1 GB / 950k
+  lines, **99.97% data-table rows that parseGeoSoft discards anyway**. Slowness
+  tracks FILE SIZE, not sample count (a 2,160-sample seq series is ~5 MB / 2 s).
+  Fix: `.geo_get_ftp` keeps only metadata lines (start with `!`/`^`) via a
+  gzip|grep pipe (big files) or in-memory filter (small) — ~34 s → ~6 s, no 9 GB
+  blowups, byte-identical rows. "First N lines" does NOT work: the platform table
+  pushes sample 1 past line ~140k and samples are interspersed.
+- **CGI platform cross-refs**: `acc.cgi targ=self` on a platform lists EVERY
+  sample/series ever run on it (GPL17021 ≈ 326k lines / 11 MB) — `harvestGPL`
+  drops the `!Platform_sample_id`/`!Platform_series_id` lines before parsing or it
+  OOMs. Also: CGI series records carry NO platform, so the CGI pass backfills
+  referenced-but-absent GPLs via `harvestGPL`.
+- **Timeouts**: libcurl transfer cap is 120 s (`fetchSoft.R`/`harvestGSE.R`) and
+  the stream's per-task timeout defaults to 120 s — dormant now that skip-table
+  makes normal series ~6–15 s.
+- **macOS fork bug (batch only)**: `mclapply` forks in `run_update.R` crash in
+  objc/CoreFoundation during libcurl init unless
+  `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`. `run_update_stream.R` uses crew
+  (spawned processes, not forks) and does NOT need it. Launch long runs detached
+  (`nohup … & disown`); a foreground tool call is SIGTERM'd at ~2 min.
 
 ## Storage conventions (in `parseGeoSoft.R`, verified against the 2024 DB)
 - Repeated `!Key = value` lines join with `";\t"` (semicolon+TAB) — universal.
@@ -109,26 +130,46 @@ source onto a custom target, so the throwaway must exist first:
 ```sh
 sqlite3 data/GEOmetadb_update.sqlite '.schema' | sqlite3 data/GEOmetadb_test.sqlite
 export GEO_UPDATE_DB="$PWD/data/GEOmetadb_test.sqlite"
-Rscript inst/scripts/run_update_stream.R 10 4 240 5 12800 1   # writes the throwaway only
+Rscript inst/scripts/run_update_stream.R 10 4 120 5 500 1     # writes the throwaway only
 ```
 
-## How to continue
+## How to continue (streaming is the workhorse; use it, not the batch script)
 ```sh
-export SCRATCH_DIR=/some/persistent/dir
-export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')
-export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES
-# 1. (re)generate the accession list into $SCRATCH_DIR/new_gse.txt (cheap, ~1 min)
+export SCRATCH_DIR=/some/persistent/dir          # must persist across the run
+export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')   # from LOGIN shell
+# NB: OBJC_DISABLE_INITIALIZE_FORK_SAFETY is only needed for the legacy batch
+# run_update.R (mclapply forks). run_update_stream.R uses crew (spawned procs), so
+# it is NOT needed there.
+
+# 1. (re)generate the accession list into $SCRATCH_DIR/new_gse.txt (cheap, ~1 min).
+#    Re-run each session so the delta reflects what is already loaded.
 Rscript -e 'source("R/discoverNewGSE.R"); library(RSQLite);
   discoverNewGSE("data/GEOmetadb_update.sqlite",
                  file.path(Sys.getenv("SCRATCH_DIR"),"new_gse.txt"))'
-# 2. harvest the next chunk (idempotent; skips series already in the DB). Either:
-#    a) batch:     Args: TARGET-loaded BATCH CORES SKIP(newest-N-to-avoid)
-Rscript inst/scripts/run_update.R 20000 150 8 3000
-#    b) streaming: Args: TARGET CORES TIMEOUT FLUSH SKIP INTERVAL(s between reqs)
-Rscript inst/scripts/run_update_stream.R 20000 6 300 30 3000 1
+
+# 2. FTP pass (primary). Args: TARGET CORES TIMEOUT FLUSH SKIP INTERVAL [SOURCE]
+#    Idempotent: skips series already in the DB (the DB is the resume state).
+#    Launch DETACHED for long runs (2-min foreground tool timeouts SIGTERM it):
+nohup Rscript inst/scripts/run_update_stream.R 20000 6 120 30 500 1 \
+      > "$SCRATCH_DIR/run.log" 2>&1 & disown
+#    Watch: tail -f $SCRATCH_DIR/update_stream.log   (per-series: timing.csv)
+#    Politeness: INTERVAL caps requests to <=1/s; CORES caps peak connections.
+#    Raise CORES (~8-12) for speed; adaptive backoff guards resets either way.
+
+# 3. CGI backup pass — recovers frontier / failed accessions FTP couldn't get
+#    (public-but-not-yet-mirrored, transient resets). failed.txt is written by
+#    the FTP pass. Gentler profile (throttled service, key does not apply):
+GEO_WORKLIST=$SCRATCH_DIR/failed.txt \
+  Rscript inst/scripts/run_update_stream.R 100000 3 120 30 500 3 cgi
+
+# 4. Final frontier pass once GEO has mirrored the newest series: rerun step 2
+#    with SKIP 0 (harvests the very newest that were held back).
 ```
-Resumption is safe without the checkpoint file — `loadHarvest` skips series
-already in the DB. Watch `$SCRATCH_DIR/update_progress.log`.
+Resumption is safe with no checkpoint file — `loadHarvest` skips series already
+in the DB, and `harvested_done.txt` records loaded accessions. Re-running a
+killed job just continues. Never run two writers against the same DB at once
+(SQLite single-writer); if a run was killed uncleanly, `PRAGMA
+wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;` to clear -wal/-shm.
 
 ## Finalize (once the delta is complete)
 1. `VACUUM; ANALYZE;` the working copy.
