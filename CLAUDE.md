@@ -88,13 +88,19 @@ functions are additive.
 
 ## Progress
 - **Delta measured**: 66,751 new GSE accessions (289,598 in GEO − 222,961 in DB).
-- **Loaded so far**: `GEOmetadb_update.sqlite` now holds **228,237 series**
-  (2026-07-18). IDs continuous 222962..228237, no duplicates. Verified:
-  re-harvest matches stored row 0/17 cols; `geoConvert()` resolves new
-  accessions both ways; new records match live GEO (title/dates/type/pubmed/
-  platform/sample IDs), UTF-8 preserved. (The last 189 series — IDs
-  228049..228237 — were loaded via `run_update_stream.R` while validating it.)
-- **Remaining**: ~61k of the delta un-harvested.
+- **Loaded so far**: `GEOmetadb_update.sqlite` holds **232,737 series**
+  (2026-07-18) — **9,776 of the 66,751 delta harvested (~15%)**. IDs continuous
+  222962..232737, no duplicates. Verified: re-harvest matches stored rows;
+  `geoConvert()` resolves new accessions both ways; new records match live GEO
+  (title/dates/type/pubmed/platform/sample IDs), UTF-8 preserved.
+- **Remaining**: **~56,975 of the delta un-harvested — NOT finished.**
+- Harvest is now fast/robust: `run_update_stream.R` (streaming, skip-table,
+  paced+backoff, 120s timeouts) is the workhorse; the FTP big-file/data-table
+  slowdown is solved (skip-table drops inline tables, ~34s→~6s on the worst
+  cases). A CGI backup pass (`SOURCE=cgi`, `GEO_WORKLIST=failed.txt`) recovers
+  frontier/failed accessions. To finish the remaining ~57k: run the FTP stream
+  in chunks, then the CGI pass over `failed.txt`; drop `SKIP` toward 0 for a
+  final frontier pass once GEO has mirrored the newest series.
 
 ## Testing (do not touch the real working copy)
 Point `GEO_UPDATE_DB` at a schema-only throwaway so trial runs never write
