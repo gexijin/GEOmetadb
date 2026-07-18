@@ -23,5 +23,4 @@ data/*.sqlite.gz
 GEOmetadb.sqlite
 
 # Claude Code local settings
-.claude/settings.local.json
 memory/
