@@ -14,6 +14,9 @@
 # off. Loading is idempotent (series already present are skipped), so a crash
 # mid-batch is safe.
 
+# macOS forks (mclapply) crash in objc/CoreFoundation network init unless this
+# is set before forking; harmless on Linux.
+Sys.setenv(OBJC_DISABLE_INITIALIZE_FORK_SAFETY = "YES")
 suppressPackageStartupMessages({ library(RSQLite); library(parallel) })
 for (f in c("parseGeoSoft.R","fetchSoft.R","harvestGSE.R","harvestGPL.R","loadHarvest.R"))
     source(file.path("R", f))
