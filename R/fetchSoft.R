@@ -29,14 +29,23 @@
 .geo_get_ftp <- function(acc, tries = 4L) {
     op <- options(timeout = 600); on.exit(options(op))
     u <- .ftp_soft_url(acc)
-    last_err <- "unknown error"
+    last_err <- "unknown error"; resets <- 0L
     for (i in seq_len(tries)) {
         txt <- tryCatch({
             con <- gzcon(url(u, open = "rb"))
             on.exit(close(con), add = TRUE)
             paste(readLines(con, warn = FALSE), collapse = "\n")
-        }, error = function(e) { last_err <<- conditionMessage(e); NULL })
-        if (!is.null(txt) && nzchar(txt)) return(txt)
+        }, error = function(e) {
+            last_err <<- conditionMessage(e)
+            if (grepl("reset", last_err, ignore.case = TRUE)) resets <<- resets + 1L
+            NULL })
+        if (!is.null(txt) && nzchar(txt)) {
+            ## diagnostics for the harvest timing log; string callers ignore attrs
+            attr(txt, "bytes")  <- nchar(txt, type = "bytes")   # decompressed SOFT size
+            attr(txt, "tries")  <- i
+            attr(txt, "resets") <- resets
+            return(txt)
+        }
         Sys.sleep(min(2^i, 8) + stats::runif(1, 0, 1))   # jitter avoids synchronized retries
     }
     ## keep the underlying cause (e.g. "Connection reset by peer") in the message

@@ -58,6 +58,7 @@ scratch   <- Sys.getenv("SCRATCH_DIR", unset = tempdir())
 list_file <- file.path(scratch, "new_gse.txt")
 done_file <- file.path(scratch, "harvested_done.txt")
 log_file  <- file.path(scratch, "update_stream.log")
+timing_file <- file.path(scratch, "timing.csv")   # per-series diagnostics
 db_src    <- file.path("data", "GEOmetadb.sqlite")
 ## GEO_UPDATE_DB overrides the write target -- point it at a throwaway schema-only
 ## DB for tests so trial runs never touch the real working copy.
@@ -96,6 +97,10 @@ present <- .present(con, "gse", "gse", cand)
 todo    <- setdiff(cand, c(done, present))
 logmsg("goal=%d loaded; candidates=%d, to try=%d (cores=%d, timeout=%.0fs, flush=%d, skip=%d)",
        TARGET, length(cand), length(todo), CORES, TIMEOUT, FLUSH, SKIP)
+if (!file.exists(timing_file))
+    cat("acc,status,n_samples,bytes,dl_secs,parse_secs,task_secs,tries,resets,err\n",
+        file = timing_file)
+logmsg("per-series timing -> %s", timing_file)
 
 ## ---- persistent worker pool ------------------------------------------------
 ctrl <- crew_controller_local(workers = CORES, seconds_idle = 60, tasks_max = 250L)
@@ -106,8 +111,24 @@ push_task <- function(acc) ctrl$push(
     command = {
         if (!exists(".harvest_one_ftp", envir = .GlobalEnv))
             for (f in files) sys.source(f, envir = .GlobalEnv)
-        tryCatch(.harvest_one_ftp(acc),
-                 error = function(e) list(.harvest_error = conditionMessage(e)))
+        d <- function(a, b) as.numeric(difftime(b, a, units = "secs"))
+        tryCatch({
+            t0 <- Sys.time(); txt <- .geo_get_ftp(acc); t1 <- Sys.time()   # download+gunzip
+            ents <- parseGeoSoft(txt)
+            ser  <- Filter(function(e) e$type == "SERIES", ents)
+            if (!length(ser)) stop("No SERIES record for ", acc)
+            rec  <- .assemble_record(acc, ser[[1]],
+                        Filter(function(e) e$type == "SAMPLE", ents),
+                        Filter(function(e) e$type == "PLATFORM", ents))
+            t2 <- Sys.time()                                               # +parse+assemble
+            list(rec = rec, diag = list(acc = acc, ok = TRUE,
+                 n_samples = length(rec$gsm), bytes = as.numeric(attr(txt, "bytes")),
+                 dl_secs = d(t0, t1), parse_secs = d(t1, t2),
+                 tries = as.integer(attr(txt, "tries")),
+                 resets = as.integer(attr(txt, "resets")), err = ""))
+        }, error = function(e) list(rec = NULL, diag = list(acc = acc, ok = FALSE,
+                 n_samples = NA, bytes = NA, dl_secs = NA, parse_secs = NA,
+                 tries = NA, resets = NA, err = conditionMessage(e))))
     },
     data = list(acc = acc, files = r_files),
     name = acc,
@@ -140,6 +161,18 @@ is_transient <- function(msg) grepl(
     "reset|timed?\\s*out|timeout|recv failure|could not (resolve|connect)|refused|too slow|\\bssl\\b|50[023]",
     msg, ignore.case = TRUE)
 
+## append one per-series diagnostic row (blank for missing numbers)
+w_timing <- function(dg, task_secs) {
+    num <- function(x, dp = 2) if (is.null(x) || length(x) == 0 || is.na(x)) "" else
+                               formatC(x, format = "f", digits = dp)
+    cat(sprintf('%s,%s,%s,%s,%s,%s,%s,%s,%s,"%s"\n',
+        dg$acc, if (isTRUE(dg$ok)) "ok" else "fail",
+        num(dg$n_samples, 0), num(dg$bytes, 0), num(dg$dl_secs), num(dg$parse_secs),
+        num(task_secs), num(dg$tries, 0), num(dg$resets, 0),
+        gsub('"', "'", substr(if (is.null(dg$err)) "" else dg$err, 1, 120))),
+      file = timing_file, append = TRUE)
+}
+
 t0 <- Sys.time()
 idx <- 1L; n_todo <- length(todo)
 cur_int <- INTERVAL; backoffs <- 0L         # adaptive request spacing
@@ -155,24 +188,28 @@ while (tot_series < TARGET && (idx <= n_todo || (idx - 1L) > done_n)) {
         tk <- ctrl$pop()
         if (is.null(tk)) break
         done_n <- done_n + 1L
-        res <- tk$result[[1]]
-        secs <- tryCatch(as.numeric(tk$seconds), error = function(e) NA_real_)
-        if (!is.na(secs) && secs >= 60)
-            slow <- rbind(slow, data.frame(acc = tk$name, sec = secs))
-        if (is.list(res) && !is.null(res$accession)) {
-            buf[[length(buf) + 1L]] <- res
+        res  <- tk$result[[1]]
+        tsec <- tryCatch(as.numeric(tk$seconds), error = function(e) NA_real_)
+        ## a crew-level timeout/crash carries no diag of its own -- synthesize one
+        dg <- if (is.list(res) && !is.null(res$diag)) res$diag
+              else list(acc = tk$name, ok = FALSE, n_samples = NA, bytes = NA,
+                        dl_secs = NA, parse_secs = NA, tries = NA, resets = NA,
+                        err = if (length(tk$error)) as.character(tk$error) else "worker died")
+        w_timing(dg, tsec)
+        if (!is.na(tsec) && tsec >= 60)
+            slow <- rbind(slow, data.frame(acc = dg$acc, sec = tsec))
+        if (isTRUE(dg$ok) && !is.null(res$rec)) {
+            buf[[length(buf) + 1L]] <- res$rec
             if (cur_int > INTERVAL) cur_int <- max(INTERVAL, cur_int * 0.8)  # recover
         } else {
             skipped <- skipped + 1L
-            reason <- if (is.list(res) && !is.null(res$.harvest_error)) res$.harvest_error
-                      else as.character(tk$error)
-            if (is_transient(reason)) {
+            if (is_transient(dg$err)) {
                 cur_int <- min(MAXBACKOFF, max(cur_int * 2, INTERVAL * 2))   # back off
                 backoffs <- backoffs + 1L
-                logmsg("  backoff %s (%s) -> spacing %.1fs", tk$name,
-                       substr(reason, 1, 60), cur_int)
+                logmsg("  backoff %s (%s) -> spacing %.1fs", dg$acc,
+                       substr(dg$err, 1, 60), cur_int)
             } else {
-                logmsg("  skip %s: %s", tk$name, substr(reason, 1, 80))
+                logmsg("  skip %s: %s", dg$acc, substr(dg$err, 1, 80))
             }
         }
         if (length(buf) >= FLUSH) {
