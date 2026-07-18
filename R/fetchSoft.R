@@ -27,7 +27,7 @@
 ## kept low: FTP is reliable, and an embargoed/absent series should fail fast
 ## rather than burn minutes of backoff during a bulk run.
 .geo_get_ftp <- function(acc, tries = 4L) {
-    op <- options(timeout = 600); on.exit(options(op))
+    op <- options(timeout = 120); on.exit(options(op))   # per-attempt transfer cap
     u <- .ftp_soft_url(acc)
     ## Keep only metadata/entity lines (start with ! or ^) and DROP inline data
     ## tables -- 99%+ of big array files, and parseGeoSoft discards them anyway.
@@ -61,8 +61,14 @@
     attempt <- function() {
         con <- url(u, open = "rb"); on.exit(try(close(con), silent = TRUE), add = TRUE)
         t_a <- Sys.time()
-        raw <- readBin(con, "raw", n = 2000000000L)          # whole .gz (files << 2GB)
+        parts <- list()                                      # read to EOF, no size cap
+        repeat {
+            ch <- readBin(con, "raw", n = 33554432L)         # 32 MB chunks
+            if (!length(ch)) break
+            parts[[length(parts) + 1L]] <- ch
+        }
         close(con)
+        raw <- if (length(parts)) do.call(c, parts) else raw(0)
         t_b <- Sys.time()
         meta <- if (length(raw) > 5000000L && have_pipe) filter_pipe(raw) else filter_mem(raw)
         s <- paste(meta, collapse = "\n")

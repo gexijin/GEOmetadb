@@ -5,7 +5,7 @@
 #   Rscript inst/scripts/run_update_stream.R [TARGET] [CORES] [TIMEOUT] [FLUSH] [SKIP] [INTERVAL]
 #     TARGET   series to LOAD before stopping                (default 300)
 #     CORES    persistent harvest workers (peak concurrency) (default 4)
-#     TIMEOUT  per-series wall-clock cap, seconds            (default 300)
+#     TIMEOUT  per-series wall-clock cap, seconds            (default 120)
 #     FLUSH    series buffered per DB commit                 (default 30)
 #     SKIP     newest N accessions to avoid (FTP frontier)   (default 3000)
 #     INTERVAL min seconds between requests to NCBI          (default 1)
@@ -47,7 +47,7 @@ suppressPackageStartupMessages({ library(RSQLite); library(crew) })
 a       <- commandArgs(trailingOnly = TRUE)
 TARGET   <- if (length(a) >= 1) as.integer(a[1]) else 300L
 CORES    <- if (length(a) >= 2) as.integer(a[2]) else 4L
-TIMEOUT  <- if (length(a) >= 3) as.numeric(a[3]) else 300
+TIMEOUT  <- if (length(a) >= 3) as.numeric(a[3]) else 120
 FLUSH    <- if (length(a) >= 4) as.integer(a[4]) else 30L
 SKIP     <- if (length(a) >= 5) as.integer(a[5]) else 3000L
 INTERVAL <- if (length(a) >= 6) as.numeric(a[6]) else 1
