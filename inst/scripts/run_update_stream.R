@@ -98,7 +98,7 @@ todo    <- setdiff(cand, c(done, present))
 logmsg("goal=%d loaded; candidates=%d, to try=%d (cores=%d, timeout=%.0fs, flush=%d, skip=%d)",
        TARGET, length(cand), length(todo), CORES, TIMEOUT, FLUSH, SKIP)
 if (!file.exists(timing_file))
-    cat("acc,status,n_samples,bytes,dl_secs,parse_secs,task_secs,tries,resets,err\n",
+    cat("acc,status,n_samples,gz_bytes,raw_bytes,net_secs,gunzip_secs,parse_secs,task_secs,tries,resets,err\n",
         file = timing_file)
 logmsg("per-series timing -> %s", timing_file)
 
@@ -113,22 +113,27 @@ push_task <- function(acc) ctrl$push(
             for (f in files) sys.source(f, envir = .GlobalEnv)
         d <- function(a, b) as.numeric(difftime(b, a, units = "secs"))
         tryCatch({
-            t0 <- Sys.time(); txt <- .geo_get_ftp(acc); t1 <- Sys.time()   # download+gunzip
+            txt <- .geo_get_ftp(acc); t1 <- Sys.time()   # net+gunzip timed inside via attrs
             ents <- parseGeoSoft(txt)
             ser  <- Filter(function(e) e$type == "SERIES", ents)
             if (!length(ser)) stop("No SERIES record for ", acc)
             rec  <- .assemble_record(acc, ser[[1]],
                         Filter(function(e) e$type == "SAMPLE", ents),
                         Filter(function(e) e$type == "PLATFORM", ents))
-            t2 <- Sys.time()                                               # +parse+assemble
+            t2 <- Sys.time()                             # parse+assemble
             list(rec = rec, diag = list(acc = acc, ok = TRUE,
-                 n_samples = length(rec$gsm), bytes = as.numeric(attr(txt, "bytes")),
-                 dl_secs = d(t0, t1), parse_secs = d(t1, t2),
+                 n_samples = length(rec$gsm),
+                 gz_bytes  = as.numeric(attr(txt, "gz_bytes")),
+                 raw_bytes = as.numeric(attr(txt, "raw_bytes")),
+                 net_secs  = as.numeric(attr(txt, "net_secs")),
+                 gunzip_secs = as.numeric(attr(txt, "gunzip_secs")),
+                 parse_secs = d(t1, t2),
                  tries = as.integer(attr(txt, "tries")),
                  resets = as.integer(attr(txt, "resets")), err = ""))
         }, error = function(e) list(rec = NULL, diag = list(acc = acc, ok = FALSE,
-                 n_samples = NA, bytes = NA, dl_secs = NA, parse_secs = NA,
-                 tries = NA, resets = NA, err = conditionMessage(e))))
+                 n_samples = NA, gz_bytes = NA, raw_bytes = NA, net_secs = NA,
+                 gunzip_secs = NA, parse_secs = NA, tries = NA, resets = NA,
+                 err = conditionMessage(e))))
     },
     data = list(acc = acc, files = r_files),
     name = acc,
@@ -165,9 +170,10 @@ is_transient <- function(msg) grepl(
 w_timing <- function(dg, task_secs) {
     num <- function(x, dp = 2) if (is.null(x) || length(x) == 0 || is.na(x)) "" else
                                formatC(x, format = "f", digits = dp)
-    cat(sprintf('%s,%s,%s,%s,%s,%s,%s,%s,%s,"%s"\n',
+    cat(sprintf('%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"%s"\n',
         dg$acc, if (isTRUE(dg$ok)) "ok" else "fail",
-        num(dg$n_samples, 0), num(dg$bytes, 0), num(dg$dl_secs), num(dg$parse_secs),
+        num(dg$n_samples, 0), num(dg$gz_bytes, 0), num(dg$raw_bytes, 0),
+        num(dg$net_secs), num(dg$gunzip_secs), num(dg$parse_secs),
         num(task_secs), num(dg$tries, 0), num(dg$resets, 0),
         gsub('"', "'", substr(if (is.null(dg$err)) "" else dg$err, 1, 120))),
       file = timing_file, append = TRUE)
@@ -192,8 +198,9 @@ while (tot_series < TARGET && (idx <= n_todo || (idx - 1L) > done_n)) {
         tsec <- tryCatch(as.numeric(tk$seconds), error = function(e) NA_real_)
         ## a crew-level timeout/crash carries no diag of its own -- synthesize one
         dg <- if (is.list(res) && !is.null(res$diag)) res$diag
-              else list(acc = tk$name, ok = FALSE, n_samples = NA, bytes = NA,
-                        dl_secs = NA, parse_secs = NA, tries = NA, resets = NA,
+              else list(acc = tk$name, ok = FALSE, n_samples = NA, gz_bytes = NA,
+                        raw_bytes = NA, net_secs = NA, gunzip_secs = NA, parse_secs = NA,
+                        tries = NA, resets = NA,
                         err = if (length(tk$error)) as.character(tk$error) else "worker died")
         w_timing(dg, tsec)
         if (!is.na(tsec) && tsec >= 60)

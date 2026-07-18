@@ -29,19 +29,33 @@
 .geo_get_ftp <- function(acc, tries = 4L) {
     op <- options(timeout = 600); on.exit(options(op))
     u <- .ftp_soft_url(acc)
+    ## one attempt: pull the raw .gz (measuring compressed size + network time),
+    ## then decompress in memory (measuring gunzip time + decompressed size).
+    ## Separating the two lets the timing log distinguish a slow *download* from a
+    ## file that merely *expands* hugely (inline data tables). Sizes/times ride
+    ## back as attributes; string callers (parseGeoSoft) ignore them.
+    attempt <- function() {
+        con <- url(u, open = "rb"); on.exit(try(close(con), silent = TRUE), add = TRUE)
+        t_a <- Sys.time()
+        raw <- readBin(con, "raw", n = 2000000000L)          # whole .gz (files << 2GB)
+        close(con)
+        t_b <- Sys.time()
+        rc <- gzcon(rawConnection(raw, "rb")); on.exit(try(close(rc), silent = TRUE), add = TRUE)
+        s <- paste(readLines(rc, warn = FALSE), collapse = "\n")
+        t_c <- Sys.time()
+        attr(s, "gz_bytes")    <- length(raw)                       # compressed download
+        attr(s, "raw_bytes")   <- nchar(s, type = "bytes")         # decompressed text
+        attr(s, "net_secs")    <- as.numeric(difftime(t_b, t_a, units = "secs"))
+        attr(s, "gunzip_secs") <- as.numeric(difftime(t_c, t_b, units = "secs"))
+        s
+    }
     last_err <- "unknown error"; resets <- 0L
     for (i in seq_len(tries)) {
-        txt <- tryCatch({
-            con <- gzcon(url(u, open = "rb"))
-            on.exit(close(con), add = TRUE)
-            paste(readLines(con, warn = FALSE), collapse = "\n")
-        }, error = function(e) {
+        txt <- tryCatch(attempt(), error = function(e) {
             last_err <<- conditionMessage(e)
             if (grepl("reset", last_err, ignore.case = TRUE)) resets <<- resets + 1L
             NULL })
         if (!is.null(txt) && nzchar(txt)) {
-            ## diagnostics for the harvest timing log; string callers ignore attrs
-            attr(txt, "bytes")  <- nchar(txt, type = "bytes")   # decompressed SOFT size
             attr(txt, "tries")  <- i
             attr(txt, "resets") <- resets
             return(txt)
