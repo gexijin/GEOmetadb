@@ -24,3 +24,4 @@ GEOmetadb.sqlite
 
 # Claude Code local settings
 memory/
+/data

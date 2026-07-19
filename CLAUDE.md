@@ -109,12 +109,15 @@ functions are additive.
 
 ## Progress
 - **Delta measured**: 66,751 new GSE accessions (289,598 in GEO − 222,961 in DB).
-- **Loaded so far**: `GEOmetadb_update.sqlite` holds **232,737 series**
-  (2026-07-18) — **9,776 of the 66,751 delta harvested (~15%)**. IDs continuous
-  222962..232737, no duplicates. Verified: re-harvest matches stored rows;
+- **Loaded so far**: `GEOmetadb_update.sqlite` holds **237,748 series**
+  (2026-07-18) — **14,787 of the 66,751 delta harvested (~22%)**. IDs continuous
+  222962..237748, no duplicates. Verified: re-harvest matches stored rows;
   `geoConvert()` resolves new accessions both ways; new records match live GEO
   (title/dates/type/pubmed/platform/sample IDs), UTF-8 preserved.
-- **Remaining**: **~56,975 of the delta un-harvested — NOT finished.**
+- **Remaining**: **~51,964 of the delta un-harvested — NOT finished.**
+  Last FTP stream batch (2026-07-18): +5,011 series / 118,482 samples in ~2.9 h
+  at 0.48 series/s; 13 accessions failed (404s/transient resets) → `failed.txt`
+  for the CGI backup pass.
 - Harvest is now fast/robust: `run_update_stream.R` (streaming, skip-table,
   paced+backoff, 120s timeouts) is the workhorse; the FTP big-file/data-table
   slowdown is solved (skip-table drops inline tables, ~34s→~6s on the worst
