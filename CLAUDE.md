@@ -93,7 +93,21 @@ functions are additive.
   objc/CoreFoundation during libcurl init unless
   `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`. `run_update_stream.R` uses crew
   (spawned processes, not forks) and does NOT need it. Launch long runs detached
-  (`nohup … & disown`); a foreground tool call is SIGTERM'd at ~2 min.
+  (`nohup … & disown`); a foreground tool call is SIGTERM'd at ~2 min. Redirect
+  stdin too (`< /dev/null`) or the launch command hangs on the inherited pipe
+  until the 2-min timeout SIGTERMs the whole process group (killing the run).
+- **Spotlight indexing storm (the real overnight killer, 2026-07-19)**: macOS
+  `mds_stores` re-indexes `GEOmetadb_update.sqlite` (20 GB) on every commit. The
+  streaming writer's frequent small commits + WAL churn drove Spotlight into an
+  I/O loop — disk saturated at ~230 MB/s / ~14k tps, harvest procs stuck in
+  uninterruptible I/O wait ("UN"), even `sleep`/`kill`/`sqlite3` hung for
+  minutes. Harvest rate collapsed to ~0.03 series/s and NO restart fixed it
+  (contention is external to the harvest). Fix: `touch data/.metadata_never_index`
+  (excludes the dir from Spotlight) AND prefer the batch orchestrator
+  `run_update.R` here — its bulk 150-series commits churn the DB far less than
+  the stream's per-50 commits, so it stayed at ~2.3 series/s while the stream
+  crawled. Symptom to watch: main proc in "UN" state + `mds_stores` high CPU +
+  `iostat` tps in the thousands.
 
 ## Storage conventions (in `parseGeoSoft.R`, verified against the 2024 DB)
 - Repeated `!Key = value` lines join with `";\t"` (semicolon+TAB) — universal.
@@ -109,15 +123,14 @@ functions are additive.
 
 ## Progress
 - **Delta measured**: 66,751 new GSE accessions (289,598 in GEO − 222,961 in DB).
-- **Loaded so far**: `GEOmetadb_update.sqlite` holds **237,748 series**
-  (2026-07-18) — **14,787 of the 66,751 delta harvested (~22%)**. IDs continuous
-  222962..237748, no duplicates. Verified: re-harvest matches stored rows;
-  `geoConvert()` resolves new accessions both ways; new records match live GEO
-  (title/dates/type/pubmed/platform/sample IDs), UTF-8 preserved.
-- **Remaining**: **~51,964 of the delta un-harvested — NOT finished.**
-  Last FTP stream batch (2026-07-18): +5,011 series / 118,482 samples in ~2.9 h
-  at 0.48 series/s; 13 accessions failed (404s/transient resets) → `failed.txt`
-  for the CGI backup pass.
+- **Loaded so far**: `GEOmetadb_update.sqlite` holds **~240,000 series**
+  (2026-07-19, climbing live) — IDs continuous from 222962, no duplicates.
+  Verified: re-harvest matches stored rows; `geoConvert()` resolves new
+  accessions both ways; new records match live GEO (title/dates/type/pubmed/
+  platform/sample IDs), UTF-8 preserved.
+- **Remaining**: ~49,500 of the delta, harvesting now via `run_update.R`
+  (batch orchestrator) at ~2.3 series/s after the Spotlight fix (see Data-source
+  facts) — ETA ~6 h. Full-remainder run launched 2026-07-19 08:00.
 - Harvest is now fast/robust: `run_update_stream.R` (streaming, skip-table,
   paced+backoff, 120s timeouts) is the workhorse; the FTP big-file/data-table
   slowdown is solved (skip-table drops inline tables, ~34s→~6s on the worst
