@@ -121,23 +121,37 @@ functions are additive.
   rendered from the submitter's live GEO profile) and gate other diffs on
   `last_update_date` change — a mismatch on an unchanged record is a real bug.
 
-## Progress
-- **Delta measured**: 66,751 new GSE accessions (289,598 in GEO − 222,961 in DB).
-- **Loaded so far**: `GEOmetadb_update.sqlite` holds **~240,000 series**
-  (2026-07-19, climbing live) — IDs continuous from 222962, no duplicates.
-  Verified: re-harvest matches stored rows; `geoConvert()` resolves new
-  accessions both ways; new records match live GEO (title/dates/type/pubmed/
-  platform/sample IDs), UTF-8 preserved.
-- **Remaining**: ~49,500 of the delta, harvesting now via `run_update.R`
-  (batch orchestrator) at ~2.3 series/s after the Spotlight fix (see Data-source
-  facts) — ETA ~6 h. Full-remainder run launched 2026-07-19 08:00.
-- Harvest is now fast/robust: `run_update_stream.R` (streaming, skip-table,
-  paced+backoff, 120s timeouts) is the workhorse; the FTP big-file/data-table
-  slowdown is solved (skip-table drops inline tables, ~34s→~6s on the worst
-  cases). A CGI backup pass (`SOURCE=cgi`, `GEO_WORKLIST=failed.txt`) recovers
-  frontier/failed accessions. To finish the remaining ~57k: run the FTP stream
-  in chunks, then the CGI pass over `failed.txt`; drop `SKIP` toward 0 for a
-  final frontier pass once GEO has mirrored the newest series.
+## Progress — HARVEST COMPLETE (2026-07-19)
+- **Delta closed to ZERO**: `discoverNewGSE` reports 0 new GSE to harvest —
+  every current GEO series is now in `GEOmetadb_update.sqlite`.
+- **Final counts**: gse **289,746** (= 289,632 GEO-current + 114 since-withdrawn,
+  correctly retained), gsm 8,576,842, gpl 27,986, gse_gsm 10,332,504,
+  gse_gpl 333,653, geoConvert 38,663,966. **gse.ID continuous 1..289,746, zero
+  gaps, zero duplicates** (span == count).
+- **Added vs the 2024-03 source snapshot** (`data/GEOmetadb.sqlite`):
+  - Series (gse): 222,961 → 289,746 = **+66,785**
+  - Platforms (gpl): 25,880 → 27,986 = **+2,106**
+  - Samples (gsm): 7,017,233 → 8,576,842 = **+1,559,609**
+- **Finalized**: `VACUUM; ANALYZE;` run 2026-07-19 (defragmented, fresh
+  `sqlite_stat1` query stats); integrity_check `ok`; single clean file, no
+  `-wal`/`-shm` sidecars. File ~22.7 GB (VACUUM reclaimed little — the update was
+  almost all inserts).
+- **How it finished**: after the 2024 snapshot (222,961) the ~66.7k delta was
+  harvested mostly in one `run_update.R` batch run on 2026-07-19 (~49,648 series
+  at ~1.8 series/s, SKIP=500), then a final `run_update.R 2000 100 8 0` (SKIP=0)
+  frontier sweep grabbed the last 650 held-back/failed with zero failures.
+  `failed.txt` holds 49 stale entries from the main run — all later succeeded in
+  the SKIP=0 pass, so the CGI backup pass is NOT needed.
+- **Spot-checked correct** against live GEO (E-utilities/acc.cgi) across every
+  table + the public `geoConvert()` API: titles/dates/type/pubmed/platform/
+  sample counts match, bidirectional accession resolution works, UTF-8 preserved.
+- **NB on orchestrators**: `run_update.R` (batch, mclapply) proved the reliable
+  workhorse here — its bulk 150-series commits avoid the Spotlight re-indexing
+  storm that crippled `run_update_stream.R`'s frequent per-50 commits (see
+  Data-source facts). The stream's straggler-immunity is nice but moot once the
+  data-table bloat is filtered; the batch barrier cost little in practice.
+- **NEXT = FINALIZE** (see below): VACUUM/ANALYZE, then swap
+  `GEOmetadb_update.sqlite` → `GEOmetadb.sqlite`, update the download URL, host.
 
 ## Testing (do not touch the real working copy)
 Point `GEO_UPDATE_DB` at a schema-only throwaway so trial runs never write
