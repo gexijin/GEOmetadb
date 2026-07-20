@@ -16,10 +16,16 @@ functions are additive.
   - `harvestGSE.R` — fetch + map a series to schema rows (`harvestGSE`)
   - `harvestGPL.R` — fetch platform rows
   - `loadHarvest.R` — idempotent transactional writer into the SQLite tables
+  - `updateGEOmetadb.R` — **the entrypoint**: exported `updateGEOmetadb()` that
+    runs discover → harvest (batch/mclapply) → load, additive & resumable
+  - `finalizeGEOmetadb.R` — exported `finalizeGEOmetadb()`: VACUUM → ANALYZE →
+    integrity_check (+ optional gzip), prints the manual swap/host steps
   - (pre-existing: `geoConvert.R`, `columnDescriptions.R`, `getSQLiteFile.R`, `getBiocPlatformMap.R`)
-- `inst/scripts/run_update.R` — the orchestrator (parallel harvest → batched load)
-- `inst/scripts/run_update_stream.R` — streaming orchestrator (crew producer/
-  consumer; paced + adaptive-backoff dispatch, single writer). See Pipeline §4.
+- `inst/scripts/run_update.R` — thin CLI wrapper around `updateGEOmetadb()` for
+  detached runs (sets the macOS fork-safety env via re-exec; see Pipeline §4).
+  (The old `run_update_stream.R` crew orchestrator was **removed** 2026-07-19 —
+  its bulk/CGI capability is folded into `updateGEOmetadb(source=)`; git history
+  keeps it if the streaming straggler-immunity is ever wanted again.)
 - `tests/` — dev/integration tests (excluded from the build via `.Rbuildignore`)
 - `data/` — local working DBs, **gitignored** (too large to commit):
   - `GEOmetadb.sqlite` — the 18 GB 2024-03-06 source snapshot (never written to)
@@ -41,24 +47,20 @@ functions are additive.
    `gse_gsm`/`gse_gpl`/`geoConvert` in one transaction. **Idempotent**: series
    already present are skipped (so the DB itself is the resume state). Continues
    the integer `ID` serials; builds all six `geoConvert` edge types.
-4. **Orchestrate** — two options, same idempotent `loadHarvest`:
-   - `inst/scripts/run_update.R TARGET BATCH CORES SKIP`: copies the DB, builds
-     the worklist (newest-available first), harvests in parallel (`mclapply`),
-     loads each batch, stops when TARGET loaded. Simple, but the `mclapply`
-     **barrier** means each batch waits on its slowest member — one big
-     single-cell `family.soft.gz` stalls the whole batch (observed 41s–33min per
-     150-batch).
-   - `inst/scripts/run_update_stream.R TARGET CORES TIMEOUT FLUSH SKIP INTERVAL`:
-     **streaming** producer/consumer via `crew` — a persistent worker pool
-     harvests concurrently and returns records as each finishes; the **main
-     process is the sole SQLite writer** (drains completed records, commits in
-     `FLUSH`-sized chunks, WAL). No batch barrier → a slow series runs in the
-     background without blocking fast ones. Politeness: dispatch is paced
-     `>= INTERVAL`s apart (global rate cap) and `<= CORES` in flight (peak
-     concurrency), with **adaptive backoff** — spacing doubles (to 60s) on
-     transient errors (resets/timeouts/5xx), decays back toward INTERVAL on
-     success. crew workers are spawned processes, not forks, so the macOS
-     objc fork bug does not apply here.
+4. **Orchestrate** — `updateGEOmetadb(target=Inf, batch=150, cores=8, skip=500,
+   source="ftp")`: copies the DB (never the source), refreshes the worklist
+   (`discover=TRUE`), harvests newest-available-first in parallel `mclapply`
+   batches, loads each batch via the idempotent `loadHarvest`, stops at `target`.
+   The `mclapply` **barrier** means a batch waits on its slowest member (one big
+   single-cell `family.soft.gz` can stall a 150-batch minutes), but in practice
+   this cost little once the data-table bloat is filtered, and the batch path's
+   **bulk commits avoid the Spotlight storm** that crippled the old streaming
+   writer (see Data-source facts). `source="cgi"` switches to a gentle serial
+   backup pass (with GPL backfill). `inst/scripts/run_update.R` is a thin CLI
+   wrapper for detached runs.
+5. **Finalize** — `finalizeGEOmetadb(db, gzip=FALSE)`: `VACUUM` (defragment) →
+   `ANALYZE` (query stats) → `integrity_check`, reports counts/size, optional
+   gzip; prints the manual swap/host steps (which change the public download).
 
 ## Data-source facts (learned the hard way)
 - **Use FTP, not the web CGI** (`acc.cgi`). The CGI is throttled at scale and
@@ -150,61 +152,65 @@ functions are additive.
   storm that crippled `run_update_stream.R`'s frequent per-50 commits (see
   Data-source facts). The stream's straggler-immunity is nice but moot once the
   data-table bloat is filtered; the batch barrier cost little in practice.
-- **NEXT = FINALIZE** (see below): VACUUM/ANALYZE, then swap
-  `GEOmetadb_update.sqlite` → `GEOmetadb.sqlite`, update the download URL, host.
+- **NEXT = SWAP/HOST** (Finalize step 2): VACUUM/ANALYZE already done; remaining
+  is to swap `GEOmetadb_update.sqlite` → `GEOmetadb.sqlite`, update the download
+  URL in `R/getSQLiteFile.R`, and host the gzipped file.
+- **Pipeline finalized as functions** (2026-07-19): `updateGEOmetadb()` /
+  `finalizeGEOmetadb()` now encapsulate the whole flow; the streaming
+  orchestrator was retired. Both smoke-tested end-to-end.
 
 ## Testing (do not touch the real working copy)
-Point `GEO_UPDATE_DB` at a schema-only throwaway so trial runs never write
-`GEOmetadb_update.sqlite`. `run_update_stream.R` refuses to auto-clone the 18 GB
-source onto a custom target, so the throwaway must exist first:
+Harvest a couple of series into a schema-only throwaway and inspect. The
+`.schema` dump carries a `sqlite_stat1` line (from ANALYZE) that is reserved on
+import — drop it:
 ```sh
-sqlite3 data/GEOmetadb_update.sqlite '.schema' | sqlite3 data/GEOmetadb_test.sqlite
-export GEO_UPDATE_DB="$PWD/data/GEOmetadb_test.sqlite"
-Rscript inst/scripts/run_update_stream.R 10 4 120 5 500 1     # writes the throwaway only
+sqlite3 data/GEOmetadb_update.sqlite '.schema' | grep -v sqlite_stat1 \
+  | sqlite3 data/scratch/smoke_test.sqlite
+printf 'GSE288174\nGSE288177\n' > data/scratch/smoke_worklist.txt
+export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES   # macOS: BEFORE R starts
+Rscript -e 'library(RSQLite);
+  for (f in c("parseGeoSoft","fetchSoft","harvestGSE","harvestGPL",
+              "loadHarvest","discoverNewGSE","updateGEOmetadb"))
+    source(file.path("R", paste0(f, ".R")));
+  updateGEOmetadb(target=2, db_out="data/scratch/smoke_test.sqlite",
+                  worklist="data/scratch/smoke_worklist.txt", discover=FALSE,
+                  cores=2, skip=0)'
 ```
 
-## How to continue (streaming is the workhorse; use it, not the batch script)
+## How to run an update (the whole thing is one function now)
 ```sh
-export SCRATCH_DIR=/some/persistent/dir          # must persist across the run
-export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')   # from LOGIN shell
-# NB: OBJC_DISABLE_INITIALIZE_FORK_SAFETY is only needed for the legacy batch
-# run_update.R (mclapply forks). run_update_stream.R uses crew (spawned procs), so
-# it is NOT needed there.
+export SCRATCH_DIR=/some/persistent/dir          # persists worklist/checkpoint/log
+export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')   # from LOGIN shell; speeds discovery
+# macOS one-time: keep Spotlight off the 20GB DB (else re-index storm; see facts)
+touch data/.metadata_never_index
 
-# 1. (re)generate the accession list into $SCRATCH_DIR/new_gse.txt (cheap, ~1 min).
-#    Re-run each session so the delta reflects what is already loaded.
-Rscript -e 'source("R/discoverNewGSE.R"); library(RSQLite);
-  discoverNewGSE("data/GEOmetadb_update.sqlite",
-                 file.path(Sys.getenv("SCRATCH_DIR"),"new_gse.txt"))'
-
-# 2. FTP pass (primary). Args: TARGET CORES TIMEOUT FLUSH SKIP INTERVAL [SOURCE]
-#    Idempotent: skips series already in the DB (the DB is the resume state).
-#    Launch DETACHED for long runs (2-min foreground tool timeouts SIGTERM it):
-nohup Rscript inst/scripts/run_update_stream.R 20000 6 120 30 500 1 \
-      > "$SCRATCH_DIR/run.log" 2>&1 & disown
-#    Watch: tail -f $SCRATCH_DIR/update_stream.log   (per-series: timing.csv)
-#    Politeness: INTERVAL caps requests to <=1/s; CORES caps peak connections.
-#    Raise CORES (~8-12) for speed; adaptive backoff guards resets either way.
-
-# 3. CGI backup pass — recovers frontier / failed accessions FTP couldn't get
-#    (public-but-not-yet-mirrored, transient resets). failed.txt is written by
-#    the FTP pass. Gentler profile (throttled service, key does not apply):
-GEO_WORKLIST=$SCRATCH_DIR/failed.txt \
-  Rscript inst/scripts/run_update_stream.R 100000 3 120 30 500 3 cgi
-
-# 4. Final frontier pass once GEO has mirrored the newest series: rerun step 2
-#    with SKIP 0 (harvests the very newest that were held back).
+# Full update, detached (idempotent; the DB is the resume state). The wrapper
+# sets OBJC_DISABLE_INITIALIZE_FORK_SAFETY via re-exec, so no manual export needed.
+# `< /dev/null` matters — without it the launcher hangs on stdin and gets SIGTERM'd.
+nohup Rscript inst/scripts/run_update.R Inf 150 8 500 \
+      > "$SCRATCH_DIR/run.log" 2>&1 < /dev/null & disown
+#   Args: TARGET BATCH CORES SKIP [SOURCE].  Watch: tail -f $SCRATCH_DIR/update_progress.log
+# Final frontier sweep once GEO mirrors the newest series (grabs the held-back N):
+nohup Rscript inst/scripts/run_update.R Inf 100 8 0 > "$SCRATCH_DIR/frontier.log" 2>&1 < /dev/null & disown
+# Backup pass over anything FTP couldn't serve (gentle, serial, GPL backfill):
+#   updateGEOmetadb(worklist="$SCRATCH_DIR/failed.txt", source="cgi", cores=1, discover=FALSE)
 ```
+Or from an R session (macOS: start R with the env var set):
+`library(GEOmetadb); updateGEOmetadb(target=Inf)`.
+
 Resumption is safe with no checkpoint file — `loadHarvest` skips series already
-in the DB, and `harvested_done.txt` records loaded accessions. Re-running a
-killed job just continues. Never run two writers against the same DB at once
-(SQLite single-writer); if a run was killed uncleanly, `PRAGMA
-wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;` to clear -wal/-shm.
+in the DB, and `harvested_done.txt` records loaded accessions. Never run two
+writers against the same DB at once (SQLite single-writer); if a run was killed
+uncleanly, `PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;` clears
+any -wal/-shm.
 
 ## Finalize (once the delta is complete)
-1. `VACUUM; ANALYZE;` the working copy.
+1. `finalizeGEOmetadb()` — `VACUUM; ANALYZE; integrity_check` (add `gzip=TRUE`
+   for the hostable `.gz`). Verified 2026-07-19: indexed lookups stay sub-ms;
+   scans slow only in proportion to added rows.
 2. Swap `GEOmetadb_update.sqlite` → `GEOmetadb.sqlite`; update the download URL
-   in `R/getSQLiteFile.R`; host the gzipped file.
+   in `R/getSQLiteFile.R`; host the gzipped file. (Kept manual — changes the
+   public download.)
 3. `gds`/`gds_subset`/`sMatrix` intentionally left empty (GEO stopped curating
    GDS; they were already empty in the 2024 snapshot).
 
