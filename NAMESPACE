@@ -1,3 +1,6 @@
 import(RSQLite)
-importFrom(GEOquery, gunzip)
+importFrom(R.utils, gunzip)
+importFrom(parallel, mclapply)
+importFrom(stats, setNames)
+importFrom(utils, download.file, head, tail)
 exportPattern("^[[:alpha:]]+")

@@ -158,6 +158,18 @@ functions are additive.
 - **Pipeline finalized as functions** (2026-07-19): `updateGEOmetadb()` /
   `finalizeGEOmetadb()` now encapsulate the whole flow; the streaming
   orchestrator was retired. Both smoke-tested end-to-end.
+- **Package v1.69.2, `R CMD check` clean** (Status: OK, 0 warnings/notes).
+  Fixes made to get there: DESCRIPTION `Imports: parallel`; NAMESPACE now imports
+  `gunzip` from `R.utils` (was undeclared `GEOquery`) + `mclapply`/`setNames`/
+  `download.file`/`head`/`tail`; codoc fixes to `getSQLiteFile.Rd` (type="full")
+  and `harvestGSE.Rd` (added `source`); `.Rbuildignore` excludes `.travis.yml`
+  and build artifacts. New vignette `vignettes/UpdatingGEOmetadb.Rmd` (all chunks
+  eval=FALSE except sessionInfo). The **existing** `GEOmetadb.Rmd` used defunct
+  `dplyr::src_sqlite()` — modernized to `dbConnect(SQLite(), ...)`. Building
+  vignettes needs Suggests installed (knitr, rmarkdown, dplyr, dbplyr, tm,
+  wordcloud) + pandoc + network (the GEOmetadb.Rmd demo-DB download); the
+  update vignette itself needs none. Tests: `tests/test_load_end2end.R` and
+  `tests/test_parser_roundtrip.R` both pass (integration, need network + DB).
 
 ## Testing (do not touch the real working copy)
 Harvest a couple of series into a schema-only throwaway and inspect. The

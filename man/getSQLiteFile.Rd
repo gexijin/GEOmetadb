@@ -7,14 +7,14 @@
   could be over 10GB and the demo database is 25MB (use type="demo")
 }
 \usage{
-getSQLiteFile(destdir = getwd(), destfile = "GEOmetadb.sqlite.gz", type = "normal")
+getSQLiteFile(destdir = getwd(), destfile = "GEOmetadb.sqlite.gz", type = "full")
 }
 %- maybe also 'usage' for other objects documented here.
 \arguments{
   \item{destdir}{The destination directory of the downloaded file}
   \item{destfile}{The filename of the downloaded file. This filename
     should end in ".gz" as the unzipping assumes that is the case}
-  \item{type}{type of GEOmetadb.sqlite to download, if it is 'normal', a full database will be downloaded, otherwise a demo database will be downloaded, which is 25MB. }
+  \item{type}{type of GEOmetadb.sqlite to download. If it is 'full' (the default), the complete database is downloaded; any other value (e.g. 'demo') downloads the 25MB demo database. }
 }
 \value{
   Prints some diagnostic information to the screen.

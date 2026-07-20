@@ -1,0 +1,225 @@
+---
+title: "Updating the GEOmetadb database"
+author: Jack Zhu and Sean Davis
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    number_sections: true
+    theme: united
+    highlight: pygments
+---
+<!--
+%\VignetteEngine{knitr::rmarkdown}
+%\VignetteIndexEntry{Updating the GEOmetadb database}
+%\VignetteDepends{GEOmetadb}
+%\VignetteKeywords{GEOmetadb, update, harvest}
+%\VignettePackage{GEOmetadb}
+-->
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(eval = FALSE)   # all chunks are illustrative: a real
+                                      # update needs network access and the
+                                      # multi-GB database, so nothing runs at
+                                      # build time.
+```
+
+# Overview
+
+The `GEOmetadb.sqlite` database is a periodic snapshot of the metadata in NCBI
+GEO. This vignette is for **maintainers** who need to refresh that snapshot with
+series that have appeared in GEO since it was last built. Ordinary users never
+need this -- they simply download the current database with
+`getSQLiteFile()`.
+
+Two exported functions do the whole job:
+
+* `updateGEOmetadb()` -- discover series that are in GEO but missing from a local
+  copy, harvest their metadata from the GEO FTP mirror, and load them into a
+  **working copy** of the database.
+* `finalizeGEOmetadb()` -- optimize the finished database (`VACUUM`, `ANALYZE`,
+  integrity check) and, optionally, gzip it for hosting.
+
+The design is **additive, resumable, and idempotent**: the source database is
+never modified, series already present are skipped, and the database itself is
+the resume state -- a run that is interrupted can simply be started again.
+
+# The pipeline
+
+An update proceeds in four stages, all wrapped by `updateGEOmetadb()`:
+
+1. **Discover** (`discoverNewGSE()`) -- enumerate every current GSE UID via the
+   NCBI E-utilities `esearch` service, convert to accessions arithmetically, and
+   set-difference against the accessions already stored locally. This is exact
+   and independent of publication-date boundaries.
+2. **Harvest** (`harvestGSE()`) -- for each new accession, download the single
+   `GSExxx_family.soft.gz` SOFT file from the GEO FTP mirror (series, all
+   samples, and platform in one file) and parse it into schema rows.
+3. **Load** (`loadHarvest()`) -- write the `gse`, `gsm`, `gpl`, `gse_gsm`,
+   `gse_gpl`, and `geoConvert` rows in a single transaction, continuing the
+   integer `ID` serials and skipping any series already present.
+4. **Finalize** (`finalizeGEOmetadb()`) -- `VACUUM` + `ANALYZE` + integrity
+   check on the working copy.
+
+# Prerequisites
+
+* **An NCBI API key** (optional but recommended). It raises the E-utilities rate
+  limit from 3 to 10 requests/second, which speeds up discovery. It does *not*
+  affect FTP harvesting. Put it in the `NCBI_API_KEY` environment variable.
+
+```{r prereq-key}
+Sys.setenv(NCBI_API_KEY = "your_ncbi_api_key")
+```
+
+* **macOS fork safety.** Parallel harvesting uses `parallel::mclapply`, whose
+  forked workers crash in Apple's Objective-C runtime during network
+  initialization unless `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` is present in
+  the environment **before R starts**. Set it in the shell:
+
+```sh
+export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES
+```
+
+  If it is missing on macOS, `updateGEOmetadb()` detects this and falls back to
+  serial harvesting (correct, just slower) rather than crashing. The
+  `inst/scripts/run_update.R` wrapper sets it and re-execs automatically, so
+  detached shell runs are unaffected.
+
+* **Spotlight (macOS).** The working database is large (tens of GB) and is
+  rewritten on every commit. If it lives under a Spotlight-indexed directory, the
+  indexer can thrash the disk re-indexing it, slowing the harvest to a crawl.
+  Exclude the directory once:
+
+```sh
+touch data/.metadata_never_index
+```
+
+# Running an update
+
+The simplest invocation discovers and harvests **all** missing series into the
+default working copy (`data/GEOmetadb_update.sqlite`, copied from
+`data/GEOmetadb.sqlite` on first run):
+
+```{r update-all}
+library(GEOmetadb)
+updateGEOmetadb(target = Inf)
+```
+
+A full refresh fetches tens of thousands of series and takes hours, so in
+practice it is launched **detached** from the shell via the wrapper script,
+which also handles the macOS fork-safety environment:
+
+```sh
+export SCRATCH_DIR=/some/persistent/dir        # holds the worklist, checkpoint, log
+export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')
+
+# Args: TARGET BATCH CORES SKIP [SOURCE].  `< /dev/null` keeps the launcher from
+# hanging on stdin (which would let a timeout kill the run's process group).
+nohup Rscript inst/scripts/run_update.R Inf 150 8 500 \
+      > "$SCRATCH_DIR/run.log" 2>&1 < /dev/null & disown
+
+# watch progress
+tail -f "$SCRATCH_DIR/update_progress.log"
+```
+
+Useful arguments to `updateGEOmetadb()`:
+
+* `target` -- stop after loading this many series (default `Inf` = all).
+* `cores` -- number of parallel FTP fetches (default 8).
+* `batch` -- series per database commit (default 150).
+* `skip` -- hold back the newest N accessions, which may not be on the FTP
+  mirror yet (default 500). See the frontier note below.
+
+## Resuming
+
+Because loading is idempotent and every loaded accession is recorded, a killed
+run continues where it left off -- just start it again. Never run two writers
+against the same SQLite database at once. If a run was killed uncleanly and left
+`-wal`/`-shm` sidecar files, clear them before restarting:
+
+```{r resume-clear}
+con <- DBI::dbConnect(RSQLite::SQLite(), "data/GEOmetadb_update.sqlite")
+DBI::dbExecute(con, "PRAGMA wal_checkpoint(TRUNCATE)")
+DBI::dbExecute(con, "PRAGMA journal_mode=DELETE")
+DBI::dbDisconnect(con)
+```
+
+## The FTP frontier and the backup pass
+
+The newest handful of public series may not have been mirrored to FTP yet (they
+return 404), and a few scattered accessions fail on transient network resets.
+Both are handled:
+
+* `skip` holds back the newest N series during the main pass. Once GEO has
+  mirrored them, a final **frontier sweep** with `skip = 0` picks them up:
+
+```sh
+nohup Rscript inst/scripts/run_update.R Inf 100 8 0 \
+      > "$SCRATCH_DIR/frontier.log" 2>&1 < /dev/null & disown
+```
+
+* Anything the FTP pass could not serve is recorded to `failed.txt` in the
+  scratch directory. A gentle **CGI backup pass** reads the live GEO database
+  directly (serially, so as not to overload the throttled service) and backfills
+  any platforms those records reference:
+
+```{r cgi-backup}
+updateGEOmetadb(worklist = file.path(Sys.getenv("SCRATCH_DIR"), "failed.txt"),
+                source   = "cgi",
+                cores    = 1,
+                discover = FALSE)
+```
+
+# Finalizing
+
+When `discoverNewGSE()` reports zero new series, optimize the finished database
+and sanity-check it:
+
+```{r finalize}
+finalizeGEOmetadb()                # VACUUM + ANALYZE + integrity_check
+finalizeGEOmetadb(gzip = TRUE)     # also write the hostable .sqlite.gz
+```
+
+`VACUUM` rewrites the whole file (it needs free scratch space roughly the size
+of the database and takes a few minutes on a large one), defragmenting tables and
+indexes; `ANALYZE` refreshes the query planner statistics so plans stay correct
+after the row counts grow. Indexed lookups -- the common case, including
+`geoConvert()` -- stay sub-millisecond; only full-table scans grow, and only in
+proportion to the added rows.
+
+# Publishing the new database
+
+The final swap and hosting are intentionally **not** automated, because they
+change the public download served by `getSQLiteFile()`. `finalizeGEOmetadb()`
+prints these steps:
+
+1. Back up the old database, then move the working copy into place as
+   `data/GEOmetadb.sqlite`.
+2. Host the gzipped file and update the download URL in `getSQLiteFile()`
+   (`R/getSQLiteFile.R`).
+
+# Verifying an update
+
+A quick confidence check compares freshly stored records against live GEO and
+exercises the public `geoConvert()` lookups both ways:
+
+```{r verify}
+library(GEOmetadb)
+db <- "data/GEOmetadb_update.sqlite"
+
+# a newly added series resolves to its samples and platform...
+geoConvert("GSE288174", out_type = c("gsm", "gpl"), sqlite_db_name = db)
+# ...and the reverse lookups resolve too
+geoConvert("GSM8760639", out_type = c("gse", "gpl"), sqlite_db_name = db)
+```
+
+The package also ships integration test scripts under `tests/` (harvest/load
+end-to-end, SOFT parser round-trip, and discovery) that require network access
+and the local database; run them from the package source root, e.g.
+`Rscript tests/test_load_end2end.R`.
+
+# Session info
+
+```{r sessioninfo, eval=TRUE}
+sessionInfo()
+```

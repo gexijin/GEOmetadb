@@ -5,3 +5,9 @@
 ^\.claude$
 ^scratchpad$
 ^.*\.Rproj$
+^\.travis\.yml$
+^\.git$
+^\.gitignore$
+^\.DS_Store$
+^GEOmetadb\.Rcheck$
+^GEOmetadb_.*\.tar\.gz$

@@ -15,11 +15,16 @@
   declared sample count and is retried rather than stored incomplete.
 }
 \usage{
-harvestGSE(accessions, api_key = Sys.getenv("NCBI_API_KEY"), verbose = TRUE)
+harvestGSE(accessions, source = c("ftp", "cgi"),
+           api_key = Sys.getenv("NCBI_API_KEY"), verbose = TRUE)
 }
 \arguments{
   \item{accessions}{Character vector of GSE accessions (e.g. from
     \code{\link{discoverNewGSE}}).}
+  \item{source}{Where to fetch metadata from: \code{"ftp"} (default) reads the
+    bulk \code{family.soft.gz} from the GEO FTP mirror; \code{"cgi"} uses the
+    GEO \code{acc.cgi} service (a gentler backup for accessions not yet on the
+    FTP mirror).}
   \item{api_key}{Optional NCBI API key; when set, the request rate limit is
     raised from 3 to 10 per second. Defaults to the \code{NCBI_API_KEY}
     environment variable.}
