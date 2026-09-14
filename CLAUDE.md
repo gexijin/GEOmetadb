@@ -123,6 +123,39 @@ functions are additive.
   rendered from the submitter's live GEO profile) and gate other diffs on
   `last_update_date` change — a mismatch on an unchanged record is a real bug.
 
+## Progress — RERUN 2026-09-14 (delta closed again; finalized)
+- **Rerun of the whole pipeline** on 2026-09-14, ~2 months after the July
+  harvest, appending to the existing `GEOmetadb_update.sqlite` (no re-copy of
+  the source). Scratch dir for this run: `data/scratch/run_2026-09/`
+  (`run.log`, `frontier.log`, `finalize.log`, `counts_before/after.txt`).
+- **Discovery**: GEO reported 295,798 current GSE; 6,179 new vs the July DB
+  (127 since-withdrawn retained). Main pass `run_update.R Inf 150 8 500`
+  loaded 5,679 series / 106,894 samples in 39 min (38 batches, 100% fetched,
+  ~2.4 series/s); frontier sweep `run_update.R Inf 100 8 0` loaded the 500
+  held-back in 4 min, 100% fetched. **Zero failures, no `failed.txt`, CGI
+  backup pass not needed.** Post-run `discoverNewGSE` → **0**.
+- **Counts now**: gse **295,925** (295,798 current + 127 withdrawn), gsm
+  8,682,569, gpl 28,140, gse_gsm 10,452,146, gse_gpl 340,365, geoConvert
+  39,136,814. gse.ID continuous 1..295,925, no duplicates. Newest accession
+  GSE347067 (submitted 2026-09-12).
+- **Added this run**: +6,179 series, +105,727 samples, +154 platforms.
+- **Verified**: 3 series spot-checked field-by-field vs live `acc.cgi`
+  (title/dates/status/platform/sample count all match); parser round-trip
+  test on 4 new series → 0 diffs; `tests/test_load_end2end.R` → PASS;
+  `geoConvert()` resolves GSE347067 ↔ GSM/GPL both directions.
+- **Known pre-existing quirk** (not from the pipeline): 21,450 `gse_gsm` rows
+  reference GSMs absent from `gsm` — all belong to series from the 2024
+  snapshot (the source DB has 21,464 such rows); 0 among series added since.
+- **Finalized 2026-09-14**: `finalizeGEOmetadb(gzip=TRUE)` — VACUUM, ANALYZE,
+  integrity_check, and `GEOmetadb_update.sqlite.gz` written. Result: integrity `ok`, DB 24.7 GB (24,736,308,224 bytes), `.gz` 1.4 GB (1,411,765,797 bytes, `gzip -t` OK), no `-wal`/`-shm` sidecars. Whole rerun incl. finalize took ~55 min wall-clock.
+- **NEXT = SWAP/HOST** (unchanged, manual): swap `GEOmetadb_update.sqlite` →
+  `GEOmetadb.sqlite`, host the `.gz`, update the URL in `R/getSQLiteFile.R`.
+- **Limitation to remember**: the pipeline is additive-only. Series already in
+  the DB whose GEO record changed later (samples appended, PubMed IDs added,
+  status/last_update_date changes) are NOT refreshed. A refresh stage would
+  need a modification-date discovery query plus a replace mode in
+  `loadHarvest` (currently skip-if-present).
+
 ## Progress — HARVEST COMPLETE (2026-07-19)
 - **Delta closed to ZERO**: `discoverNewGSE` reports 0 new GSE to harvest —
   every current GEO series is now in `GEOmetadb_update.sqlite`.
