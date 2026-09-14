@@ -3,7 +3,10 @@
 \title{Optimize and sanity-check an updated GEOmetadb database for distribution}
 \description{
   Prepares a freshly-updated working copy of the GEOmetadb SQLite database for
-  release. It flushes the write-ahead log, runs \code{VACUUM} (rebuilds the file
+  release. It flushes the write-ahead log, ensures the
+  \code{geoConvert_from_idx} index on \code{geoConvert(from_acc, to_type)} exists
+  (the upstream schema has none, so \code{\link{geoConvert}} would otherwise
+  scan the whole table), runs \code{VACUUM} (rebuilds the file
   to reclaim free pages and defragment tables and indexes), runs \code{ANALYZE}
   (refreshes query-planner statistics so plans stay correct after the row counts
   grew), and runs an integrity check, then reports table counts and file size.

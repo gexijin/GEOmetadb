@@ -37,6 +37,14 @@ function(db      = file.path("data", "GEOmetadb_update.sqlite"),
     on.exit(dbDisconnect(con), add = TRUE)
 
     dbExecute(con, "PRAGMA journal_mode=DELETE")   # flush WAL, drop -wal/-shm sidecars
+
+    ## The upstream schema ships geoConvert (the largest table, ~39M rows) with
+    ## NO index, so every geoConvert() call is a full scan. Add one matching the
+    ## query shape in R/geoConvert.R (WHERE to_type=? AND from_acc IN (...)).
+    ## Idempotent; SQLite maintains it automatically on later loads.
+    say("ensuring index geoConvert_from_idx on geoConvert(from_acc, to_type)...")
+    dbExecute(con, "CREATE INDEX IF NOT EXISTS geoConvert_from_idx ON geoConvert (from_acc, to_type)")
+
     if (vacuum)  { say("VACUUM (defragment/reclaim; rewrites the whole file)..."); dbExecute(con, "VACUUM") }
     if (analyze) { say("ANALYZE (refresh query-planner stats)...");                 dbExecute(con, "ANALYZE") }
 

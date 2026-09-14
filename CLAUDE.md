@@ -147,7 +147,19 @@ functions are additive.
   reference GSMs absent from `gsm` — all belong to series from the 2024
   snapshot (the source DB has 21,464 such rows); 0 among series added since.
 - **Finalized 2026-09-14**: `finalizeGEOmetadb(gzip=TRUE)` — VACUUM, ANALYZE,
-  integrity_check, and `GEOmetadb_update.sqlite.gz` written. Result: integrity `ok`, DB 24.7 GB (24,736,308,224 bytes), `.gz` 1.4 GB (1,411,765,797 bytes, `gzip -t` OK), no `-wal`/`-shm` sidecars. Whole rerun incl. finalize took ~55 min wall-clock.
+  integrity_check, and `GEOmetadb_update.sqlite.gz` written. Whole rerun incl.
+  finalize took ~55 min wall-clock.
+- **New index `geoConvert_from_idx` on `geoConvert(from_acc, to_type)`**
+  (2026-09-14): the upstream schema ships `geoConvert` (39M rows, the biggest
+  table) with NO index, so every `geoConvert()` call was a full scan (~1 s warm,
+  seconds cold). `finalizeGEOmetadb()` now creates it idempotently
+  (`CREATE INDEX IF NOT EXISTS`); SQLite maintains it on later loads. Query plan
+  confirmed `SEARCH ... USING INDEX geoConvert_from_idx`; lookup ~3 ms. Cost:
+  DB 24.7 → **25.7 GB** (25,666,835,456 bytes), `.gz` 1.4 → **1.6 GB**
+  (1,561,222,015 bytes, `gzip -t` OK). Re-finalized after adding it: integrity
+  `ok`, no `-wal`/`-shm` sidecars. All other indexes are the upstream ones
+  (accession indexes on gse/gsm/gpl, both columns of gse_gsm/gse_gpl) and are
+  auto-maintained; only `sqlite_stat1` needs the explicit ANALYZE.
 - **NEXT = SWAP/HOST** (unchanged, manual): swap `GEOmetadb_update.sqlite` →
   `GEOmetadb.sqlite`, host the `.gz`, update the URL in `R/getSQLiteFile.R`.
 - **Limitation to remember**: the pipeline is additive-only. Series already in
