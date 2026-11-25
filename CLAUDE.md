@@ -18,9 +18,12 @@ functions are additive.
   - `loadHarvest.R` — idempotent transactional writer into the SQLite tables
   - `updateGEOmetadb.R` — **the entrypoint**: exported `updateGEOmetadb()` that
     runs discover → harvest (batch/mclapply) → load, additive & resumable
+  - `enrichGSE.R` — exported `enrichGSE()`: adds `gse.bioproject`/`sra_study`/
+    `pubmed_title`/`pubmed_abstract`/`pubmed_mesh` from E-utilities (see Enrich)
   - `finalizeGEOmetadb.R` — exported `finalizeGEOmetadb()`: VACUUM → ANALYZE →
     integrity_check (+ optional gzip), prints the manual swap/host steps
   - (pre-existing: `geoConvert.R`, `columnDescriptions.R`, `getSQLiteFile.R`, `getBiocPlatformMap.R`)
+- `inst/scripts/run_enrich.R` — thin CLI wrapper around `enrichGSE()`.
 - `inst/scripts/run_update.R` — thin CLI wrapper around `updateGEOmetadb()` for
   detached runs (sets the macOS fork-safety env via re-exec; see Pipeline §4).
   (The old `run_update_stream.R` crew orchestrator was **removed** 2026-07-19 —
@@ -30,10 +33,12 @@ functions are additive.
 - `data/` — local working DBs, **gitignored** (too large to commit):
   - `GEOmetadb.sqlite` — the 18 GB 2024-03-06 source snapshot (never written to)
   - `GEOmetadb_update.sqlite` — the working copy that receives new records
+  - `enrich_cache.sqlite` — `enrichGSE()` fetch cache (keep between runs; it is
+    what makes enrichment incremental). Not part of the delivered file.
   - `GEOmetadb_test.sqlite` — schema-only throwaway for tests (see Testing below)
 - `man/` — hand-written `.Rd` docs (one per exported function)
 
-## Pipeline (four stages)
+## Pipeline (six stages)
 1. **Discover** — `discoverNewGSE(db_file, out_file)`: enumerates all current GSE
    UIDs via E-utilities `esearch` (db=gds, GSE[ETYP]), derives accessions
    arithmetically (`GSE = UID − 200000000`), set-differences against the local
@@ -58,7 +63,26 @@ functions are additive.
    writer (see Data-source facts). `source="cgi"` switches to a gentle serial
    backup pass (with GPL backfill). `inst/scripts/run_update.R` is a thin CLI
    wrapper for detached runs.
-5. **Finalize** — `finalizeGEOmetadb(db, gzip=FALSE)`: `VACUUM` (defragment) →
+5. **Enrich** — `enrichGSE(db)` (run after the update, before finalize; ~75 min
+   from an empty cache, ~35 min after): five additive TEXT columns on `gse`,
+   NULL (never "") when absent. Phase A fetches into `data/enrich_cache.sqlite`,
+   committing per request (a failed request leaves its items uncached):
+   `esummary db=gds` POSTs of 500 for **every** series, re-asked each run
+   (`sra_max_age=1` day — SRA links appear late, so no permanent "no SRA"
+   answer); `efetch db=pubmed` POSTs of 200 for uncached PMIDs plus cached
+   papers with no MeSH whose `MedlineCitation/@Status` is In-Process/
+   In-Data-Review/Publisher, after `pubmed_recheck_days=30` (PubMed-not-MEDLINE
+   never gets MeSH; MEDLINE papers are never refetched). Phase B rebuilds all
+   five columns for every series from the cache in one `UPDATE ... FROM`
+   (only changed rows written). Multi-paper series: titles/abstracts joined by a
+   blank line in `pubmed_id` order, MeSH union by `ui`. Multiple SRA studies
+   join with `";\t"`. Writes dated counts to `metaInfo` and descriptions to
+   `geodb_column_desc`. Logs `pubmed_not_found.txt` and
+   `pubmed_id_discrepancies.tsv` to `log_dir` (`$SCRATCH_DIR` in the wrapper).
+   Gotcha: `gse.pubmed_id` is declared INTEGER but holds text like
+   `"123;\t456"` — read it with `CAST(pubmed_id AS TEXT)` or RSQLite's type
+   inference silently drops the second ID.
+6. **Finalize** — `finalizeGEOmetadb(db, gzip=FALSE)`: `VACUUM` (defragment) →
    `ANALYZE` (query stats) → `integrity_check`, reports counts/size, optional
    gzip; prints the manual swap/host steps (which change the public download).
 
@@ -122,6 +146,35 @@ functions are additive.
 - Round-trip tests treat `contact` and `series_id` as **dynamic** (contact is
   rendered from the submitter's live GEO profile) and gate other diffs on
   `last_update_date` change — a mismatch on an unchanged record is a real bug.
+
+## Progress — ENRICH 2026-11-25 (bioproject / SRA / PubMed columns)
+- `enrichGSE()` run on the finalized 2026-11-25 working copy; scratch
+  `data/scratch/run_2026-11-enrich/` (`enrich.log`, `finalize.log`,
+  `schema_/counts_/gse_md5_before|after`, `pubmed_not_found.txt`,
+  `pubmed_id_discrepancies.tsv`). Pre-enrich `.gz` kept as
+  `data/GEOmetadb_update_2026-11-pre-enrich.sqlite.gz`.
+- esummary: 604 requests, 0 failed, 38 min; 301,476 records (= current GSE;
+  158 withdrawn get none). efetch: 648 requests, 0 failed, 36 min; 129,472
+  distinct PMIDs, 6 not found (incl. a literal `0` on GSE41964/GSE238267).
+- Counts: sequencing series 201,283 → with bioproject 201,032, with sra_study
+  76,266. All series: bioproject 301,297, sra_study 80,430 (43 with several
+  SRPs). pubmed_id 209,263 → pubmed_title 209,256, pubmed_abstract 208,256,
+  pubmed_mesh 191,565.
+- Verified: checksum over the 18 original gse columns identical before/after;
+  schema diff = the five appended columns only; all other table counts
+  unchanged except metaInfo/geodb_column_desc; 0 empty strings; all MeSH JSON
+  parses as [{ui,name,major}]; GSE158626 → PRJNA666001 / SRP285544;
+  random cache entries match live esummary/efetch; `tests/test_enrichGSE.R` PASS;
+  package v1.69.3 `R CMD check --ignore-vignettes` Status OK.
+- Re-finalized (`gzip=TRUE`): integrity `ok`. DB 26,100,075,520 → **26,599,911,424**
+  bytes (+0.50 GB); `.gz` 1,589,189,780 → **1,682,123,425** (+93 MB, `gzip -t` OK).
+  Cache `data/enrich_cache.sqlite` 0.47 GB. Whole enrich + finalize ~85 min.
+- **NEXT = SWAP/HOST** (unchanged, manual).
+- **Finding**: esummary's PubMed list disagrees with `gse.pubmed_id` for 37,345
+  series — 25,053 have papers at NCBI but none in the DB, 12,278 differ (NCBI
+  typically lists more), 14 the reverse. Cause: the pipeline is additive-only and never
+  refreshes `pubmed_id` after first harvest. Not changed (out of scope); a
+  candidate follow-up is to refresh `pubmed_id` from esummary before efetch.
 
 ## Progress — RERUN 2026-11-25 (delta closed again; finalized)
 - **Third run** on 2026-11-25, appending to the existing working copy. Scratch:

@@ -1,14 +1,14 @@
 Package: GEOmetadb
 Type: Package
 Title: A compilation of metadata from NCBI GEO
-Version: 1.69.2
-Date: 2026-07-19
+Version: 1.69.3
+Date: 2026-11-25
 Depends: R.utils,RSQLite
-Imports: parallel
+Imports: parallel, curl, xml2, jsonlite
 Suggests: knitr, rmarkdown, dplyr, dbplyr, tm, wordcloud
 Author: Jack Zhu and Sean Davis
 Maintainer: Jack Zhu <zhujack@mail.nih.gov>
 biocViews: Infrastructure
-Description: The NCBI Gene Expression Omnibus (GEO) represents the largest public repository of microarray data. However, finding data of interest can be challenging using current tools. GEOmetadb is an attempt to make access to the metadata associated with samples, platforms, and datasets much more feasible. This is accomplished by parsing all the NCBI GEO metadata into a SQLite database that can be stored and queried locally. GEOmetadb is simply a thin wrapper around the SQLite database along with associated documentation. Finally, the SQLite database is updated regularly as new data is added to GEO and can be downloaded at will for the most up-to-date metadata. Maintainers can rebuild the database from current GEO with a reproducible harvest pipeline (updateGEOmetadb followed by finalizeGEOmetadb); see the "Updating the GEOmetadb database" vignette. GEOmetadb paper: http://bioinformatics.oxfordjournals.org/cgi/content/short/24/23/2798 .
+Description: The NCBI Gene Expression Omnibus (GEO) represents the largest public repository of microarray data. However, finding data of interest can be challenging using current tools. GEOmetadb is an attempt to make access to the metadata associated with samples, platforms, and datasets much more feasible. This is accomplished by parsing all the NCBI GEO metadata into a SQLite database that can be stored and queried locally. GEOmetadb is simply a thin wrapper around the SQLite database along with associated documentation. Finally, the SQLite database is updated regularly as new data is added to GEO and can be downloaded at will for the most up-to-date metadata. Maintainers can rebuild the database from current GEO with a reproducible harvest pipeline (updateGEOmetadb, enrichGSE, then finalizeGEOmetadb); see the "Updating the GEOmetadb database" vignette. GEOmetadb paper: http://bioinformatics.oxfordjournals.org/cgi/content/short/24/23/2798 .
 VignetteBuilder: knitr
 License: Artistic-2.0

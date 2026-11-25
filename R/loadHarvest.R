@@ -34,7 +34,11 @@
 ## append a data.frame, reordered to the table's column order
 .tbl_append <- function(con, table, df) {
     if (is.null(df) || !nrow(df)) return(invisible(0L))
-    df <- df[, dbListFields(con, table), drop = FALSE]
+    fields <- dbListFields(con, table)
+    ## columns the harvest does not produce (e.g. the gse enrichment columns
+    ## added by enrichGSE) are written as NULL; enrichGSE fills them later
+    for (f in setdiff(fields, names(df))) df[[f]] <- NA
+    df <- df[, fields, drop = FALSE]
     dbAppendTable(con, table, df)
 }
 
