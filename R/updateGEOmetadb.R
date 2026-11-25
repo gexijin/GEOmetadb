@@ -39,8 +39,18 @@
 ##             for the same day, since its cache is kept in dirname(db_out).
 ##             A failure is logged, never undoes the harvest; rerun
 ##             inst/scripts/run_enrich.R to resume.
+##   repair    run repairGSE() after loading (default TRUE): re-harvests series
+##             already in the DB that have no gse_gsm rows or gse_gsm rows
+##             pointing at absent samples, and inserts only the missing gsm /
+##             gpl / gse_gsm / gse_gpl / geoConvert rows. Needed because
+##             loadHarvest() skips any series already present, so a series
+##             loaded without its samples (as ~4.4k were in the 2024-03 source
+##             snapshot) would otherwise never be completed. Series GEO lists
+##             with zero samples are re-checked each run (a few hundred tiny
+##             FTP files, ~1-2 min).
 ##
 ## Returns (invisibly) a list: added_series, added_samples, total_series, db,
+## repair (repairGSE()'s result, or NULL if skipped/failed),
 ## enrich (enrichGSE()'s result, or NULL if skipped/failed).
 #################################################################################
 
@@ -57,6 +67,7 @@ function(target   = Inf,
          scratch  = Sys.getenv("SCRATCH_DIR", unset = tempdir()),
          api_key  = Sys.getenv("NCBI_API_KEY"),
          enrich   = TRUE,
+         repair   = TRUE,
          verbose  = TRUE) {
 
     source <- match.arg(source)
@@ -180,10 +191,23 @@ function(target   = Inf,
     logmsg("DONE. added %d series, %d samples this run; DB now holds %d series total.",
            tot_series, tot_sm, final_gse)
 
+    dbDisconnect(con)                           # repair/enrich open their own writer
+
+    ## ---- repair: complete series that are present but lack their samples --
+    rp <- NULL
+    if (repair) {
+        logmsg("repairing series present without (all) their samples...")
+        rp <- tryCatch(repairGSE(db_out, batch = batch, cores = cores, source = source,
+                                 api_key = api_key, log_file = log_file,
+                                 verbose = verbose),
+                       error = function(e) {
+                           logmsg("REPAIR FAILED: %s -- harvest is unaffected; rerun repairGSE()",
+                                  conditionMessage(e)); NULL })
+    }
+
     ## ---- enrich: SRA/BioProject + PubMed (incl. new PMIDs for OLD series) --
     en <- NULL
     if (enrich) {
-        dbDisconnect(con)                       # enrichGSE opens its own writer
         logmsg("enriching (bioproject/sra_study, pubmed_id refresh, PubMed text)...")
         en <- tryCatch(enrichGSE(db_out, log_dir = scratch, refresh_pubmed_id = TRUE,
                                  api_key = api_key, verbose = verbose),
@@ -199,5 +223,5 @@ function(target   = Inf,
     }
 
     invisible(list(added_series = tot_series, added_samples = tot_sm,
-                   total_series = final_gse, db = db_out, enrich = en))
+                   total_series = final_gse, db = db_out, repair = rp, enrich = en))
 }

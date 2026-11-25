@@ -10,7 +10,9 @@
   (4) by default enriches it with \code{\link{enrichGSE}}: BioProject and SRA
   study accessions, PubMed IDs merged from NCBI for \emph{all} series (so papers
   linked after a series was first harvested are picked up), and the papers'
-  title, abstract and MeSH terms.
+  title, abstract and MeSH terms. Before enriching it (5) runs
+  \code{\link{repairGSE}}, which completes series already in the database that
+  lack some or all of their sample/platform rows.
 
   The operation is additive, resumable, and idempotent: the source database is
   never modified (it is copied to \code{db_out} on first run), and because
@@ -25,7 +27,7 @@ updateGEOmetadb(target = Inf,
                 source = c("ftp", "cgi"), discover = TRUE, worklist = NULL,
                 scratch = Sys.getenv("SCRATCH_DIR", unset = tempdir()),
                 api_key = Sys.getenv("NCBI_API_KEY"), enrich = TRUE,
-                verbose = TRUE)
+                repair = TRUE, verbose = TRUE)
 }
 \arguments{
   \item{target}{Number of series to load before stopping. Default \code{Inf}
@@ -58,6 +60,13 @@ updateGEOmetadb(target = Inf,
     \code{db_out}) is still fresh. A failure is logged and does not affect the
     loaded series; rerun \code{inst/scripts/run_enrich.R} to resume. Use
     \code{FALSE} for quick test runs.}
+  \item{repair}{If \code{TRUE} (default), run \code{\link{repairGSE}} after
+    loading: series already in the database with no \code{gse_gsm} rows, or with
+    \code{gse_gsm} rows pointing at samples missing from \code{gsm}, are
+    re-harvested and only their missing rows inserted. \code{loadHarvest} skips
+    series already present, so without this a series loaded without its samples
+    would never be completed. Series GEO lists with zero samples are re-checked
+    on every run (a few hundred small FTP files, a minute or two).}
   \item{verbose}{If \code{TRUE}, progress is printed as well as logged.}
 }
 \details{
@@ -76,13 +85,14 @@ updateGEOmetadb(target = Inf,
 }
 \value{
   Invisibly, a list with \code{added_series}, \code{added_samples},
-  \code{total_series} (count in \code{db_out} after the run), \code{db}, and
+  \code{total_series} (count in \code{db_out} after the run), \code{db},
+  \code{repair} (the value of \code{\link{repairGSE}}, or \code{NULL}), and
   \code{enrich} (the value of \code{\link{enrichGSE}}, or \code{NULL} if it
   was skipped or failed).
 }
 \author{Jack Zhu and Sean Davis}
 \seealso{\code{\link{discoverNewGSE}}, \code{\link{harvestGSE}},
-  \code{\link{loadHarvest}}, \code{\link{enrichGSE}},
+  \code{\link{loadHarvest}}, \code{\link{repairGSE}}, \code{\link{enrichGSE}},
   \code{\link{finalizeGEOmetadb}}}
 \examples{
 \dontrun{

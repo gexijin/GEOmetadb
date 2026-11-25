@@ -36,8 +36,8 @@ Two exported functions do the whole job:
 
 * `updateGEOmetadb()` -- discover series that are in GEO but missing from a local
   copy, harvest their metadata from the GEO FTP mirror, load them into a
-  **working copy** of the database, then (by default) enrich it with
-  `enrichGSE()`.
+  **working copy** of the database, complete any series stored without their
+  samples (`repairGSE()`), then (by default) enrich it with `enrichGSE()`.
 * `enrichGSE()` -- add BioProject / SRA study accessions, refresh `pubmed_id`
   from NCBI for every series, and add the linked papers' title, abstract and
   MeSH terms to the `gse` table. Also callable on its own.
@@ -50,7 +50,7 @@ the resume state -- a run that is interrupted can simply be started again.
 
 # The pipeline
 
-An update proceeds in five stages; the first four are wrapped by `updateGEOmetadb()`:
+An update proceeds in six stages; the first five are wrapped by `updateGEOmetadb()`:
 
 1. **Discover** (`discoverNewGSE()`) -- enumerate every current GSE UID via the
    NCBI E-utilities `esearch` service, convert to accessions arithmetically, and
@@ -62,12 +62,19 @@ An update proceeds in five stages; the first four are wrapped by `updateGEOmetad
 3. **Load** (`loadHarvest()`) -- write the `gse`, `gsm`, `gpl`, `gse_gsm`,
    `gse_gpl`, and `geoConvert` rows in a single transaction, continuing the
    integer `ID` serials and skipping any series already present.
-4. **Enrich** (`enrichGSE()`, run by `updateGEOmetadb(enrich = TRUE)`, the
+4. **Repair** (`repairGSE()`, run by `updateGEOmetadb(repair = TRUE)`, the
+   default) -- because loading skips series already present, a series stored
+   without its samples would never be completed. This stage finds series with
+   no `gse_gsm` rows, or with `gse_gsm` rows pointing at samples missing from
+   `gsm` (`findIncompleteGSE()`), re-harvests them and inserts only the missing
+   `gsm`/`gpl`/`gse_gsm`/`gse_gpl`/`geoConvert` rows. The 2024-03 source
+   snapshot had about 4,400 such series, mostly made public in February 2024.
+5. **Enrich** (`enrichGSE()`, run by `updateGEOmetadb(enrich = TRUE)`, the
    default) -- merge NCBI's current PubMed IDs into `gse.pubmed_id` for **all**
    series (old ones included), and fill the `gse` columns `bioproject`,
    `sra_study`, `pubmed_title`, `pubmed_abstract` and `pubmed_mesh` from
    E-utilities (`esummary db=gds`, `efetch db=pubmed`).
-5. **Finalize** (`finalizeGEOmetadb()`) -- `VACUUM` + `ANALYZE` + integrity
+6. **Finalize** (`finalizeGEOmetadb()`) -- `VACUUM` + `ANALYZE` + integrity
    check on the working copy.
 
 # Prerequisites
@@ -140,6 +147,8 @@ Useful arguments to `updateGEOmetadb()`:
   mirror yet (default 500). See the frontier note below.
 * `enrich` -- run `enrichGSE()` after loading (default `TRUE`; about 40
   minutes on a full database). Pass `FALSE` for quick test runs.
+* `repair` -- run `repairGSE()` after loading (default `TRUE`; a minute or
+  two once the backlog is cleared).
 
 ## Resuming
 

@@ -23,6 +23,11 @@ functions are additive.
     `gse.pubmed_id` (`refresh_pubmed_id=TRUE` default) and adds
     `gse.bioproject`/`sra_study`/`pubmed_title`/`pubmed_abstract`/`pubmed_mesh`
     from E-utilities (see Enrich)
+  - `repairGSE.R` — exported `repairGSE()` / `findIncompleteGSE()`: completes
+    series present in `gse` without (all) their samples — no `gse_gsm` rows, or
+    `gse_gsm` → absent `gsm`. Re-harvests via FTP, inserts ONLY missing
+    gsm/gpl/gse_gsm/gse_gpl/geoConvert rows, never touches the `gse` row.
+    Run by `updateGEOmetadb(repair=TRUE)` (default) before enrich.
   - `finalizeGEOmetadb.R` — exported `finalizeGEOmetadb()`: VACUUM → ANALYZE →
     integrity_check (+ optional gzip), prints the manual swap/host steps
   - (pre-existing: `geoConvert.R`, `columnDescriptions.R`, `getSQLiteFile.R`, `getBiocPlatformMap.R`)
@@ -156,6 +161,36 @@ functions are additive.
 - Round-trip tests treat `contact` and `series_id` as **dynamic** (contact is
   rendered from the submitter's live GEO profile) and gate other diffs on
   `last_update_date` change — a mismatch on an unchanged record is a real bug.
+
+## Progress — SAMPLE REPAIR 2026-11-25 (missing gsm/gse_gsm fixed)
+- **Problem**: 3,608 series had no `gse_gsm`/`gse_gpl` rows (and mostly no
+  `gsm`), 811 series had `gse_gsm` → absent `gsm` (21,450 rows). 3,505 / 813 of
+  them were already in the 2024-03-06 source snapshot.
+- **Root cause**: the upstream 2024 build's `gsm` stops at last_update
+  2024-02-29 while `gse` runs to 03-01; 3,338 of the inherited gaps are series
+  made public Feb–Mar 2024, recorded without samples. `loadHarvest` skips
+  series already present, so our updates never completed them. The 103 gaps
+  our runs added are all genuinely sample-less on GEO (no esummary record).
+- **Fix**: `repairGSE()` on the 4,419 series (63 min, 8 cores): 4,131 repaired
+  — **every one now matches esummary n_samples exactly**; +38,641 gsm, +27,303
+  gse_gsm, +3,498 gse_gpl, +2 gpl, +138,884 geoConvert. 12 series (e.g.
+  GSE254486) also held 355 snapshot links to samples GEO no longer lists under
+  them (live count = links − dangling, exactly); deleted those 355 gse_gsm rows
+  + their 710 geoConvert edges (user-approved; list in `stale_links.tsv`).
+- **Remaining** (both = GEO lists zero samples, no esummary record): no-link
+  query **267**, dangling query **21** (288 total; 24 also 404 on FTP).
+  GSE67263 → 7 samples, GSE112332 → 8.
+- `updateGEOmetadb(repair=TRUE)` now runs this every update (also arg 7 of
+  `run_update.R`); `tests/test_repairGSE.R` PASS. Scratch
+  `data/scratch/run_2026-11-repair/` (`repair.log`, `repair_progress.log`,
+  `esummary_nsamples.tsv`, `counts_before/after.txt`, `finalize.log`).
+  Pre-repair `.gz` kept as `data/GEOmetadb_update_2026-11-pre-repair.sqlite.gz`.
+- Counts now: gse 301,634, gsm 8,852,718, gpl 28,400, gse_gsm 10,639,408,
+  gse_gpl 350,269, geoConvert 39,891,676. Re-finalized (`gzip=TRUE`):
+  integrity `ok`, DB **26,787,368,960** bytes, `.gz` **1,706,678,401**
+  (`gzip -t` OK). **NEXT = SWAP/HOST** (unchanged, manual).
+- The "known pre-existing quirk" (21,450 dangling gse_gsm) in the 2026-09
+  section below is now FIXED.
 
 ## Progress — PUBMED_ID REFRESH 2026-11-25 (stale-record finding, partly fixed)
 - **Stale records**: GEO's esearch field `[UDAT]` = a series' last update date
@@ -352,7 +387,7 @@ printf 'GSE288174\nGSE288177\n' > data/scratch/smoke_worklist.txt
 export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES   # macOS: BEFORE R starts
 Rscript -e 'library(RSQLite);
   for (f in c("parseGeoSoft","fetchSoft","harvestGSE","harvestGPL",
-              "loadHarvest","discoverNewGSE","updateGEOmetadb"))
+              "loadHarvest","repairGSE","discoverNewGSE","updateGEOmetadb"))
     source(file.path("R", paste0(f, ".R")));
   updateGEOmetadb(target=2, db_out="data/scratch/smoke_test.sqlite",
                   worklist="data/scratch/smoke_worklist.txt", discover=FALSE,

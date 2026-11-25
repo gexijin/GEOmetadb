@@ -4,7 +4,7 @@
 # command-line args to it and sources the pipeline files for a non-installed
 # checkout.
 #
-#   Rscript inst/scripts/run_update.R [TARGET] [BATCH] [CORES] [SKIP] [SOURCE] [ENRICH]
+#   Rscript inst/scripts/run_update.R [TARGET] [BATCH] [CORES] [SKIP] [SOURCE] [ENRICH] [REPAIR]
 #     TARGET  series to LOAD before stopping   (default Inf = all available)
 #     BATCH   series per DB commit             (default 150)
 #     CORES   parallel FTP fetches             (default 8)
@@ -12,6 +12,8 @@
 #     SOURCE  ftp | cgi                        (default ftp)
 #     ENRICH  TRUE | FALSE: run enrichGSE() after loading -- SRA/BioProject,
 #             PubMed IDs refreshed for ALL series, PubMed text (default TRUE)
+#     REPAIR  TRUE | FALSE: run repairGSE() after loading -- completes series
+#             already in the DB that lack (some of) their samples (default TRUE)
 #
 # Set SCRATCH_DIR (persistent) and NCBI_API_KEY (from your login shell) first.
 # Launch long runs detached so a foreground tool/SSH timeout can't kill them:
@@ -33,7 +35,8 @@ if (Sys.info()[["sysname"]] == "Darwin" &&
 
 suppressPackageStartupMessages(library(RSQLite))
 for (f in c("parseGeoSoft.R", "fetchSoft.R", "harvestGSE.R", "harvestGPL.R",
-            "loadHarvest.R", "discoverNewGSE.R", "enrichGSE.R", "updateGEOmetadb.R"))
+            "loadHarvest.R", "repairGSE.R", "discoverNewGSE.R", "enrichGSE.R",
+            "updateGEOmetadb.R"))
     source(file.path("R", f))
 
 a      <- commandArgs(trailingOnly = TRUE)
@@ -43,6 +46,7 @@ cores  <- if (length(a) >= 3) as.integer(a[3]) else 8L
 skip   <- if (length(a) >= 4) as.integer(a[4]) else 500L
 source <- if (length(a) >= 5) a[5] else "ftp"
 enrich <- length(a) < 6 || toupper(a[6]) %in% c("TRUE", "T", "1", "YES")
+repair <- length(a) < 7 || toupper(a[7]) %in% c("TRUE", "T", "1", "YES")
 
 updateGEOmetadb(target = target, batch = batch, cores = cores,
-                skip = skip, source = source, enrich = enrich)
+                skip = skip, source = source, enrich = enrich, repair = repair)
