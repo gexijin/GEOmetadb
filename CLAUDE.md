@@ -123,6 +123,35 @@ functions are additive.
   rendered from the submitter's live GEO profile) and gate other diffs on
   `last_update_date` change — a mismatch on an unchanged record is a real bug.
 
+## Progress — RERUN 2026-11-25 (delta closed again; finalized)
+- **Third run** on 2026-11-25, appending to the existing working copy. Scratch:
+  `data/scratch/run_2026-11/` (`run.log`, `frontier.log`, `finalize.log`,
+  `test_*.log`, `counts_before/after.txt`). The September `.gz` was kept as
+  `data/GEOmetadb_update_2026-09.sqlite.gz` before finalize overwrote the name.
+- **Discovery**: GEO reported 301,476 current GSE; 5,709 new (158 since-withdrawn
+  retained). Main pass `run_update.R Inf 150 8 500`: 5,209 series / 141,167
+  samples in 36 min (35 batches, 100% fetched, ~2.4 series/s). Frontier sweep
+  `Inf 100 8 0`: 500 / 19,147 samples in 5 min, 100% fetched. **Zero failures,
+  no `failed.txt`, CGI pass not needed.** Post-run `discoverNewGSE` → **0**.
+- **Counts now**: gse **301,634**, gsm 8,814,077, gpl 28,398, gse_gsm 10,612,460,
+  gse_gpl 346,771, geoConvert 39,753,502. gse.ID continuous 1..301,634, no
+  duplicates. Newest accession GSE355990 (submitted 2026-11-24).
+- **Added this run**: +5,709 series, +131,508 samples, +258 platforms.
+- **Verified**: 4 series checked vs live `acc.cgi` (title/dates/status/platforms/
+  sample counts match); parser round-trip on 4 new series → 0 diffs;
+  `test_load_end2end.R` → PASS; `geoConvert()` GSE355990 ↔ GSM/GPL both ways
+  (indexed lookup ~5 ms); 0 dangling gse_gsm among new series.
+- **Not a bug**: 8 new series have no `gse_gpl`/`gse_gsm` rows — they are
+  sample-less "Third-party reanalysis"/"Other" series; live GEO also lists 0
+  samples and no platform (Sept run had 2 such).
+- **Finalized**: `finalizeGEOmetadb(gzip=TRUE)` — integrity `ok`, DB **26.1 GB**
+  (26,100,075,520 bytes), `.gz` **1.6 GB** (1,589,189,780 bytes, `gzip -t` OK).
+  Whole run discover → finalize ~51 min.
+- **NEXT = SWAP/HOST** (unchanged, manual).
+- Gotcha: when waiting on the run, `pgrep -f "run_update.R Inf"` does NOT match
+  (cmdline is `--file=inst/scripts/run_update.R --args Inf ...`); use
+  `pgrep -f "run_update.R --args"`.
+
 ## Progress — RERUN 2026-09-14 (delta closed again; finalized)
 - **Rerun of the whole pipeline** on 2026-09-14, ~2 months after the July
   harvest, appending to the existing `GEOmetadb_update.sqlite` (no re-copy of
