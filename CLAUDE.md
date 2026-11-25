@@ -147,6 +147,39 @@ functions are additive.
   rendered from the submitter's live GEO profile) and gate other diffs on
   `last_update_date` change — a mismatch on an unchanged record is a real bug.
 
+## Progress — PUBMED_ID REFRESH 2026-11-25 (stale-record finding, partly fixed)
+- **Stale records**: GEO's esearch field `[UDAT]` = a series' last update date
+  (verified equal to `!Series_last_update_date`). Day-by-day UDAT scan since
+  2024-01-01 vs stored `last_update_date` → **26,053 series in the DB are older
+  than GEO's copy** (18,911 from the 2024 snapshot, 5,857 July, 1,285 Sept).
+  List + scanner: `data/scratch/run_2026-11/changed_series.csv`, `udat_scan.R`.
+  Re-harvest diff of 10 of them: pubmed_id gained in 6/10, otherwise cosmetic
+  (title typo, overall_design edits, contact, web_link); no sample/platform/
+  status changes.
+- **Fix for the main part**: `enrichGSE(refresh_pubmed_id = TRUE)` (CLI:
+  `run_enrich.R DB CACHE TRUE`) merges NCBI's esummary PubMed list into
+  `gse.pubmed_id` (existing IDs kept in order, NCBI-only appended, nothing
+  removed; lone IDs stored as integer like harvested rows) before efetch.
+  Run 2026-11-25 on the cached esummary (fresh <1 day, so no re-ask): **37,331
+  series gained IDs**; 22,209 new PMIDs fetched (112 requests, 0 failed, 6 min).
+  Scratch `data/scratch/run_2026-11-pmid/` (`enrich.log`, `finalize.log`,
+  `pubmed_id_refreshed.tsv` old→new, `pubmed_id_discrepancies.tsv`).
+- Counts: gse with pubmed_id 209,263 → **234,316**; pubmed_title 234,316,
+  pubmed_abstract 233,267, pubmed_mesh 214,663. Remaining 72 discrepancies are
+  DB-only IDs NCBI doesn't list (incl. the literal `0` on GSE41964/GSE238267 —
+  kept by the never-remove rule).
+- Verified: md5 over every other gse column identical before/after; 0 empty
+  strings; every series with a pubmed_id has a title; spot checks match live
+  GEO (GSE151589, GSE230296, GSE240784, GSE236393); test_enrichGSE.R PASS
+  (6 new refresh checks).
+- Re-finalized (`gzip=TRUE`): integrity `ok`, DB **26,685,230,080** bytes,
+  `.gz` **1,700,494,395** (`gzip -t` OK). Prior post-enrich `.gz` kept as
+  `data/GEOmetadb_update_2026-11-enriched.sqlite.gz`.
+- **Still stale** (not fixed): title/summary/overall_design/contact/web_link
+  edits and samples added later. Needs a replace mode in `loadHarvest` driven
+  by the UDAT scan (~26k series, ~3 h at 2.4 series/s).
+- **NEXT = SWAP/HOST** (unchanged, manual).
+
 ## Progress — ENRICH 2026-11-25 (bioproject / SRA / PubMed columns)
 - `enrichGSE()` run on the finalized 2026-11-25 working copy; scratch
   `data/scratch/run_2026-11-enrich/` (`enrich.log`, `finalize.log`,
