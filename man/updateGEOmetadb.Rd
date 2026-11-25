@@ -6,7 +6,11 @@
   with current NCBI GEO. It (1) discovers GSE series present in GEO but missing
   from the database (via \code{\link{discoverNewGSE}}), (2) harvests them from
   the GEO FTP mirror in parallel batches, and (3) loads them into a
-  \emph{working copy} of the database (via \code{\link{loadHarvest}}).
+  \emph{working copy} of the database (via \code{\link{loadHarvest}}), and
+  (4) by default enriches it with \code{\link{enrichGSE}}: BioProject and SRA
+  study accessions, PubMed IDs merged from NCBI for \emph{all} series (so papers
+  linked after a series was first harvested are picked up), and the papers'
+  title, abstract and MeSH terms.
 
   The operation is additive, resumable, and idempotent: the source database is
   never modified (it is copied to \code{db_out} on first run), and because
@@ -20,7 +24,8 @@ updateGEOmetadb(target = Inf,
                 batch = 150L, cores = 8L, skip = 500L,
                 source = c("ftp", "cgi"), discover = TRUE, worklist = NULL,
                 scratch = Sys.getenv("SCRATCH_DIR", unset = tempdir()),
-                api_key = Sys.getenv("NCBI_API_KEY"), verbose = TRUE)
+                api_key = Sys.getenv("NCBI_API_KEY"), enrich = TRUE,
+                verbose = TRUE)
 }
 \arguments{
   \item{target}{Number of series to load before stopping. Default \code{Inf}
@@ -45,6 +50,14 @@ updateGEOmetadb(target = Inf,
     temporary directory.}
   \item{api_key}{NCBI API key (used only by discovery; FTP harvest ignores it).
     Defaults to the \code{NCBI_API_KEY} environment variable.}
+  \item{enrich}{If \code{TRUE} (default), run
+    \code{enrichGSE(db_out, refresh_pubmed_id = TRUE)} after loading, even when
+    no new series were found. On a full database this adds about 40 minutes
+    (an \code{esummary} request for every series); a second run the same day
+    is incremental because the fetch cache (\code{enrich_cache.sqlite} next to
+    \code{db_out}) is still fresh. A failure is logged and does not affect the
+    loaded series; rerun \code{inst/scripts/run_enrich.R} to resume. Use
+    \code{FALSE} for quick test runs.}
   \item{verbose}{If \code{TRUE}, progress is printed as well as logged.}
 }
 \details{
@@ -63,11 +76,14 @@ updateGEOmetadb(target = Inf,
 }
 \value{
   Invisibly, a list with \code{added_series}, \code{added_samples},
-  \code{total_series} (count in \code{db_out} after the run), and \code{db}.
+  \code{total_series} (count in \code{db_out} after the run), \code{db}, and
+  \code{enrich} (the value of \code{\link{enrichGSE}}, or \code{NULL} if it
+  was skipped or failed).
 }
 \author{Jack Zhu and Sean Davis}
 \seealso{\code{\link{discoverNewGSE}}, \code{\link{harvestGSE}},
-  \code{\link{loadHarvest}}, \code{\link{finalizeGEOmetadb}}}
+  \code{\link{loadHarvest}}, \code{\link{enrichGSE}},
+  \code{\link{finalizeGEOmetadb}}}
 \examples{
 \dontrun{
 ## On macOS, set this in the environment BEFORE starting R:
@@ -80,5 +96,8 @@ updateGEOmetadb(target = Inf)
 ## Gentle backup pass over accessions FTP could not serve:
 updateGEOmetadb(worklist = "failed.txt", source = "cgi", cores = 1,
                 discover = FALSE)
+
+## Quick test run without the (slow, all-series) enrichment step:
+updateGEOmetadb(target = 2, enrich = FALSE)
 }
 }

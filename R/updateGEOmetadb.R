@@ -3,9 +3,12 @@
 ## One-call orchestrator that brings a local GEOmetadb SQLite snapshot up to date
 ## with current NCBI GEO. It (1) discovers GSE series present in GEO but missing
 ## from the DB, (2) harvests them from the GEO FTP mirror in parallel batches,
-## and (3) loads them into a WORKING COPY of the database. Additive, resumable,
-## and idempotent -- a thin wrapper around discoverNewGSE(), the SOFT harvester
-## (.harvest_one), and loadHarvest().
+## (3) loads them into a WORKING COPY of the database, and (4) by default runs
+## enrichGSE() on it -- bioproject / SRA study, PubMed IDs merged from NCBI for
+## ALL series (catches papers linked after a series was first harvested), and
+## PubMed title / abstract / MeSH. Additive, resumable, and idempotent -- a thin
+## wrapper around discoverNewGSE(), the SOFT harvester (.harvest_one),
+## loadHarvest() and enrichGSE().
 ##
 ## Reliability notes (learned the hard way -- see CLAUDE.md "Data-source facts"):
 ##  * Uses the BATCH (mclapply) path deliberately. On macOS the streaming
@@ -30,8 +33,15 @@
 ##   discover  re-run discoverNewGSE() to refresh the worklist (default TRUE).
 ##   worklist  explicit accession-list file; overrides discover (e.g. failed.txt).
 ##   scratch   dir for worklist/checkpoint/log (default $SCRATCH_DIR or tempdir()).
+##   enrich    run enrichGSE(db_out, refresh_pubmed_id = TRUE) after loading
+##             (default TRUE). Runs even when no new series were found. ~40 min
+##             on a full DB (esummary for every series); incremental after that
+##             for the same day, since its cache is kept in dirname(db_out).
+##             A failure is logged, never undoes the harvest; rerun
+##             inst/scripts/run_enrich.R to resume.
 ##
-## Returns (invisibly) a list: added_series, added_samples, total_series, db.
+## Returns (invisibly) a list: added_series, added_samples, total_series, db,
+## enrich (enrichGSE()'s result, or NULL if skipped/failed).
 #################################################################################
 
 updateGEOmetadb <-
@@ -46,6 +56,7 @@ function(target   = Inf,
          worklist = NULL,
          scratch  = Sys.getenv("SCRATCH_DIR", unset = tempdir()),
          api_key  = Sys.getenv("NCBI_API_KEY"),
+         enrich   = TRUE,
          verbose  = TRUE) {
 
     source <- match.arg(source)
@@ -100,7 +111,7 @@ function(target   = Inf,
                else length(avail)
     cand    <- rev(tail(avail, pool))                           # newest-available first
     con <- dbConnect(SQLite(), db_out)
-    on.exit(dbDisconnect(con), add = TRUE)
+    on.exit(if (dbIsValid(con)) dbDisconnect(con), add = TRUE)
     done    <- if (file.exists(done_file)) readLines(done_file) else character(0)
     present <- .present(con, "gse", "gse", cand)
     todo    <- setdiff(cand, c(done, present))                  # keeps cand's order
@@ -169,6 +180,24 @@ function(target   = Inf,
     logmsg("DONE. added %d series, %d samples this run; DB now holds %d series total.",
            tot_series, tot_sm, final_gse)
 
+    ## ---- enrich: SRA/BioProject + PubMed (incl. new PMIDs for OLD series) --
+    en <- NULL
+    if (enrich) {
+        dbDisconnect(con)                       # enrichGSE opens its own writer
+        logmsg("enriching (bioproject/sra_study, pubmed_id refresh, PubMed text)...")
+        en <- tryCatch(enrichGSE(db_out, log_dir = scratch, refresh_pubmed_id = TRUE,
+                                 api_key = api_key, verbose = verbose),
+                       error = function(e) {
+                           logmsg("ENRICH FAILED: %s -- harvest is unaffected; rerun inst/scripts/run_enrich.R to resume",
+                                  conditionMessage(e)); NULL })
+        if (!is.null(en))
+            logmsg("enrich done: %d series gained PubMed IDs, %d gse rows changed%s",
+                   en$pubmed_id_refreshed, en$changed,
+                   if (en$sra_failed || en$pubmed_failed)
+                       sprintf(" (%d series / %d PMIDs uncached -- withdrawn series never resolve; rerun run_enrich.R for the rest)",
+                               en$sra_failed, en$pubmed_failed) else "")
+    }
+
     invisible(list(added_series = tot_series, added_samples = tot_sm,
-                   total_series = final_gse, db = db_out))
+                   total_series = final_gse, db = db_out, enrich = en))
 }

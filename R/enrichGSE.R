@@ -20,14 +20,15 @@
 ##   B. MATERIALIZE: rebuild all five columns for every series from the cache
 ##      in one transaction (only rows whose values change are written).
 ##
-## The esummary record also lists the series' current PubMed IDs. By default
-## gse.pubmed_id is left untouched and disagreements are only reported, in
-## pubmed_id_discrepancies.tsv. With refresh_pubmed_id = TRUE, NCBI's IDs are
-## MERGED into gse.pubmed_id first (existing IDs kept in their order, IDs only
+## The esummary record also lists the series' current PubMed IDs. With
+## refresh_pubmed_id = TRUE (the default), NCBI's IDs are MERGED into
+## gse.pubmed_id first (existing IDs kept in their order, IDs only
 ## NCBI lists appended; never removes one), logged to pubmed_id_refreshed.tsv,
 ## and the PubMed columns are then built from the merged list. This catches
 ## papers GEO linked after the series was first harvested (the harvest is
-## additive-only and never revisits pubmed_id).
+## additive-only and never revisits pubmed_id). With FALSE, gse.pubmed_id is
+## left untouched. Remaining disagreements are reported in
+## pubmed_id_discrepancies.tsv either way.
 #################################################################################
 
 .ENRICH_COLS <- c(bioproject = "BioProject accession linked to this series (NCBI esummary db=gds)",
@@ -176,7 +177,7 @@ enrichGSE <-
 function(db = "data/GEOmetadb_update.sqlite",
          cache = file.path(dirname(db), "enrich_cache.sqlite"),
          log_dir = dirname(cache),
-         sra = TRUE, pubmed = TRUE, refresh_pubmed_id = FALSE,
+         sra = TRUE, pubmed = TRUE, refresh_pubmed_id = TRUE,
          sra_max_age = 1, pubmed_recheck_days = 30,
          sra_batch = 500L, pubmed_batch = 200L,
          api_key = Sys.getenv("NCBI_API_KEY"),

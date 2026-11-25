@@ -17,9 +17,12 @@ functions are additive.
   - `harvestGPL.R` — fetch platform rows
   - `loadHarvest.R` — idempotent transactional writer into the SQLite tables
   - `updateGEOmetadb.R` — **the entrypoint**: exported `updateGEOmetadb()` that
-    runs discover → harvest (batch/mclapply) → load, additive & resumable
-  - `enrichGSE.R` — exported `enrichGSE()`: adds `gse.bioproject`/`sra_study`/
-    `pubmed_title`/`pubmed_abstract`/`pubmed_mesh` from E-utilities (see Enrich)
+    runs discover → harvest (batch/mclapply) → load → enrich (`enrich=TRUE`
+    default), additive & resumable
+  - `enrichGSE.R` — exported `enrichGSE()`: merges NCBI's PubMed IDs into
+    `gse.pubmed_id` (`refresh_pubmed_id=TRUE` default) and adds
+    `gse.bioproject`/`sra_study`/`pubmed_title`/`pubmed_abstract`/`pubmed_mesh`
+    from E-utilities (see Enrich)
   - `finalizeGEOmetadb.R` — exported `finalizeGEOmetadb()`: VACUUM → ANALYZE →
     integrity_check (+ optional gzip), prints the manual swap/host steps
   - (pre-existing: `geoConvert.R`, `columnDescriptions.R`, `getSQLiteFile.R`, `getBiocPlatformMap.R`)
@@ -63,8 +66,15 @@ functions are additive.
    writer (see Data-source facts). `source="cgi"` switches to a gentle serial
    backup pass (with GPL backfill). `inst/scripts/run_update.R` is a thin CLI
    wrapper for detached runs.
-5. **Enrich** — `enrichGSE(db)` (run after the update, before finalize; ~75 min
-   from an empty cache, ~35 min after): five additive TEXT columns on `gse`,
+5. **Enrich** — `enrichGSE(db)`, called by `updateGEOmetadb()` at the end of
+   every run (`enrich=TRUE`, even with 0 new series; wrapped so a failure never
+   affects the harvest — rerun `run_enrich.R` to resume). ~75 min from an
+   empty cache, ~40 min after; a same-day rerun (frontier sweep) is minutes
+   since the esummary cache is fresh for 1 day. First it MERGES each series'
+   esummary PubMed list into `gse.pubmed_id` (`refresh_pubmed_id=TRUE`:
+   keep existing IDs/order, append NCBI-only, never remove; log
+   `pubmed_id_refreshed.tsv`) — this is what catches papers linked to OLD
+   series after harvest. Then: five additive TEXT columns on `gse`,
    NULL (never "") when absent. Phase A fetches into `data/enrich_cache.sqlite`,
    committing per request (a failed request leaves its items uncached):
    `esummary db=gds` POSTs of 500 for **every** series, re-asked each run
@@ -336,7 +346,7 @@ Harvest a couple of series into a schema-only throwaway and inspect. The
 `.schema` dump carries a `sqlite_stat1` line (from ANALYZE) that is reserved on
 import — drop it:
 ```sh
-sqlite3 data/GEOmetadb_update.sqlite '.schema' | grep -v sqlite_stat1 \
+sqlite3 data/GEOmetadb_update.sqlite '.schema' | grep -v sqlite_stat \
   | sqlite3 data/scratch/smoke_test.sqlite
 printf 'GSE288174\nGSE288177\n' > data/scratch/smoke_worklist.txt
 export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES   # macOS: BEFORE R starts
@@ -346,7 +356,9 @@ Rscript -e 'library(RSQLite);
     source(file.path("R", paste0(f, ".R")));
   updateGEOmetadb(target=2, db_out="data/scratch/smoke_test.sqlite",
                   worklist="data/scratch/smoke_worklist.txt", discover=FALSE,
-                  cores=2, skip=0)'
+                  cores=2, skip=0, enrich=FALSE)'
+# (enrich=TRUE also works here and is a cheap integration test -- it only asks
+#  NCBI about the 2 series; then also source R/enrichGSE.R above.)
 ```
 
 ## How to run an update (the whole thing is one function now)
@@ -361,7 +373,8 @@ touch data/.metadata_never_index
 # `< /dev/null` matters — without it the launcher hangs on stdin and gets SIGTERM'd.
 nohup Rscript inst/scripts/run_update.R Inf 150 8 500 \
       > "$SCRATCH_DIR/run.log" 2>&1 < /dev/null & disown
-#   Args: TARGET BATCH CORES SKIP [SOURCE].  Watch: tail -f $SCRATCH_DIR/update_progress.log
+#   Args: TARGET BATCH CORES SKIP [SOURCE] [ENRICH=TRUE].  Enrich (SRA/BioProject,
+#   PubMed IDs refreshed for ALL series, PubMed text) runs at the end. Watch: tail -f $SCRATCH_DIR/update_progress.log
 # Final frontier sweep once GEO mirrors the newest series (grabs the held-back N):
 nohup Rscript inst/scripts/run_update.R Inf 100 8 0 > "$SCRATCH_DIR/frontier.log" 2>&1 < /dev/null & disown
 # Backup pass over anything FTP couldn't serve (gentle, serial, GPL backfill):

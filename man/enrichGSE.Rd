@@ -8,7 +8,8 @@
   \code{pubmed_abstract} and \code{pubmed_mesh} (from \code{efetch db=pubmed}
   for the papers listed in \code{gse.pubmed_id}). Missing values are
   \code{NULL}, never empty strings. Existing columns are not changed, except
-  \code{pubmed_id} when \code{refresh_pubmed_id = TRUE}.
+  \code{pubmed_id}, to which IDs NCBI lists are added
+  (\code{refresh_pubmed_id}).
 
   The work is split into a fetch phase, which writes to a separate cache
   database and commits after every request (so the run can be stopped and
@@ -21,7 +22,7 @@
 enrichGSE(db = "data/GEOmetadb_update.sqlite",
           cache = file.path(dirname(db), "enrich_cache.sqlite"),
           log_dir = dirname(cache), sra = TRUE, pubmed = TRUE,
-          refresh_pubmed_id = FALSE, sra_max_age = 1, pubmed_recheck_days = 30,
+          refresh_pubmed_id = TRUE, sra_max_age = 1, pubmed_recheck_days = 30,
           sra_batch = 500L, pubmed_batch = 200L,
           api_key = Sys.getenv("NCBI_API_KEY"),
           email = Sys.getenv("NCBI_EMAIL"), verbose = TRUE)
@@ -35,7 +36,7 @@ enrichGSE(db = "data/GEOmetadb_update.sqlite",
     differ from \code{gse.pubmed_id}) and \code{*_failed.txt}.}
   \item{sra}{If \code{TRUE}, run the \code{esummary db=gds} fetch.}
   \item{pubmed}{If \code{TRUE}, run the \code{efetch db=pubmed} fetch.}
-  \item{refresh_pubmed_id}{If \code{TRUE}, merge the PubMed IDs NCBI currently
+  \item{refresh_pubmed_id}{If \code{TRUE} (the default), merge the PubMed IDs NCBI currently
     lists for each series (from the cached \code{esummary} answer) into
     \code{gse.pubmed_id} before the PubMed fetch: existing IDs are kept in
     their order and IDs only NCBI lists are appended, joined by

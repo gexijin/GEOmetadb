@@ -44,7 +44,7 @@ dbDisconnect(sc)
 
 ## ---- run ----
 r <- enrichGSE(db, cache = cache, log_dir = scratch, sra_batch = 3, pubmed_batch = 3,
-               verbose = FALSE)
+               refresh_pubmed_id = FALSE, verbose = FALSE)
 sc <- dbConnect(SQLite(), db)
 g <- dbGetQuery(sc, sprintf("SELECT %s, %s FROM gse ORDER BY ID", sel,
                             paste(names(.ENRICH_COLS), collapse = ",")))
@@ -75,7 +75,8 @@ ok(sum(dbGetQuery(sc, "SELECT count(*) n FROM geodb_column_desc WHERE TableName=
 dbDisconnect(sc)
 
 ## ---- idempotent rerun: nothing fetched, nothing changed ----
-r2 <- enrichGSE(db, cache = cache, log_dir = scratch, verbose = FALSE)
+r2 <- enrichGSE(db, cache = cache, log_dir = scratch, refresh_pubmed_id = FALSE,
+                verbose = FALSE)
 ok(r2$changed == 0, "rerun changes no rows")
 
 ## ---- refresh_pubmed_id: merge NCBI's PubMed IDs, never drop existing ones ----
@@ -91,7 +92,7 @@ invisible(dbExecute(sc, "UPDATE gse SET pubmed_id = NULL, pubmed_title = NULL WH
 invisible(dbExecute(sc, "UPDATE gse SET pubmed_id = ? WHERE gse = ?",
                     params = list(paste0("1;\t", first_multi), multi)))  # DB-only "1" + first
 dbDisconnect(sc)
-r3 <- enrichGSE(db, cache = cache, log_dir = scratch, refresh_pubmed_id = TRUE, verbose = FALSE)
+r3 <- enrichGSE(db, cache = cache, log_dir = scratch, verbose = FALSE)   # default: refresh on
 sc <- dbConnect(SQLite(), db)
 a <- pmc(one); b <- pmc(multi)
 ok(identical(a$p, orig_one) && a$t == "integer", "refresh restores a lost single PMID, stored as integer")

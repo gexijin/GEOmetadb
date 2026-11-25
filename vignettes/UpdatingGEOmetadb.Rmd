@@ -35,10 +35,12 @@ need this -- they simply download the current database with
 Two exported functions do the whole job:
 
 * `updateGEOmetadb()` -- discover series that are in GEO but missing from a local
-  copy, harvest their metadata from the GEO FTP mirror, and load them into a
-  **working copy** of the database.
-* `enrichGSE()` -- add BioProject / SRA study accessions and the linked
-  papers' title, abstract and MeSH terms to the `gse` table.
+  copy, harvest their metadata from the GEO FTP mirror, load them into a
+  **working copy** of the database, then (by default) enrich it with
+  `enrichGSE()`.
+* `enrichGSE()` -- add BioProject / SRA study accessions, refresh `pubmed_id`
+  from NCBI for every series, and add the linked papers' title, abstract and
+  MeSH terms to the `gse` table. Also callable on its own.
 * `finalizeGEOmetadb()` -- optimize the finished database (`VACUUM`, `ANALYZE`,
   integrity check) and, optionally, gzip it for hosting.
 
@@ -48,7 +50,7 @@ the resume state -- a run that is interrupted can simply be started again.
 
 # The pipeline
 
-An update proceeds in five stages; the first three are wrapped by `updateGEOmetadb()`:
+An update proceeds in five stages; the first four are wrapped by `updateGEOmetadb()`:
 
 1. **Discover** (`discoverNewGSE()`) -- enumerate every current GSE UID via the
    NCBI E-utilities `esearch` service, convert to accessions arithmetically, and
@@ -60,9 +62,11 @@ An update proceeds in five stages; the first three are wrapped by `updateGEOmeta
 3. **Load** (`loadHarvest()`) -- write the `gse`, `gsm`, `gpl`, `gse_gsm`,
    `gse_gpl`, and `geoConvert` rows in a single transaction, continuing the
    integer `ID` serials and skipping any series already present.
-4. **Enrich** (`enrichGSE()`, run separately) -- fill the `gse` columns
-   `bioproject`, `sra_study`, `pubmed_title`, `pubmed_abstract` and
-   `pubmed_mesh` from E-utilities (`esummary db=gds`, `efetch db=pubmed`).
+4. **Enrich** (`enrichGSE()`, run by `updateGEOmetadb(enrich = TRUE)`, the
+   default) -- merge NCBI's current PubMed IDs into `gse.pubmed_id` for **all**
+   series (old ones included), and fill the `gse` columns `bioproject`,
+   `sra_study`, `pubmed_title`, `pubmed_abstract` and `pubmed_mesh` from
+   E-utilities (`esummary db=gds`, `efetch db=pubmed`).
 5. **Finalize** (`finalizeGEOmetadb()`) -- `VACUUM` + `ANALYZE` + integrity
    check on the working copy.
 
@@ -118,7 +122,7 @@ which also handles the macOS fork-safety environment:
 export SCRATCH_DIR=/some/persistent/dir        # holds the worklist, checkpoint, log
 export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')
 
-# Args: TARGET BATCH CORES SKIP [SOURCE].  `< /dev/null` keeps the launcher from
+# Args: TARGET BATCH CORES SKIP [SOURCE] [ENRICH].  `< /dev/null` keeps the launcher from
 # hanging on stdin (which would let a timeout kill the run's process group).
 nohup Rscript inst/scripts/run_update.R Inf 150 8 500 \
       > "$SCRATCH_DIR/run.log" 2>&1 < /dev/null & disown
@@ -134,6 +138,8 @@ Useful arguments to `updateGEOmetadb()`:
 * `batch` -- series per database commit (default 150).
 * `skip` -- hold back the newest N accessions, which may not be on the FTP
   mirror yet (default 500). See the frontier note below.
+* `enrich` -- run `enrichGSE()` after loading (default `TRUE`; about 40
+  minutes on a full database). Pass `FALSE` for quick test runs.
 
 ## Resuming
 
@@ -177,6 +183,8 @@ updateGEOmetadb(worklist = file.path(Sys.getenv("SCRATCH_DIR"), "failed.txt"),
 
 # Enriching with BioProject, SRA and PubMed
 
+`updateGEOmetadb()` runs this step automatically at the end of every update
+(also when no new series were found); it can also be run on its own.
 `enrichGSE()` adds five columns to `gse` (NULL when there is nothing):
 `bioproject` and `sra_study` from the GEO `esummary` record, and
 `pubmed_title`, `pubmed_abstract` and `pubmed_mesh` (a JSON array of
@@ -185,14 +193,20 @@ It fetches into a separate cache database (`data/enrich_cache.sqlite` by
 default), committing after every request, then rebuilds the columns from the
 cache. Keep the cache between updates: later runs refetch only the `esummary`
 records (all series, about 30 minutes, since SRA links appear late), PubMed
-IDs not seen before, and papers PubMed had not finished indexing.
+IDs not seen before, and papers PubMed had not finished indexing. A frontier
+sweep run the same day as the main pass therefore enriches in minutes.
 
 ```{r enrich}
 enrichGSE("data/GEOmetadb_update.sqlite")
 ```
 
-Series whose current PubMed IDs at NCBI differ from `gse.pubmed_id` are listed
-in `pubmed_id_discrepancies.tsv`; `gse.pubmed_id` itself is not changed.
+Papers are often linked to a series in GEO months after it was deposited, and
+the harvest never revisits a series. So, by default (`refresh_pubmed_id =
+TRUE`), the PubMed IDs NCBI currently lists for each series are **merged** into
+`gse.pubmed_id` before the papers are fetched: existing IDs are kept in order,
+new ones appended, none removed. Changed series are logged (old and new value)
+to `pubmed_id_refreshed.tsv`; series where the database still lists IDs NCBI
+does not are reported in `pubmed_id_discrepancies.tsv`.
 
 # Finalizing
 
