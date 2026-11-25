@@ -78,6 +78,34 @@ dbDisconnect(sc)
 r2 <- enrichGSE(db, cache = cache, log_dir = scratch, verbose = FALSE)
 ok(r2$changed == 0, "rerun changes no rows")
 
+## ---- refresh_pubmed_id: merge NCBI's PubMed IDs, never drop existing ones ----
+sc <- dbConnect(SQLite(), db)
+pmc <- function(acc) dbGetQuery(sc, "SELECT CAST(pubmed_id AS TEXT) p, typeof(pubmed_id) t,
+                                     pubmed_title FROM gse WHERE gse = ?", params = list(acc))
+one   <- g$gse[!is.na(g$pubmed_id) & !grepl(";", g$pubmed_id)][1]   # single paper
+multi <- g$gse[grepl(";", g$pubmed_id)][1]                           # several papers
+orig_one <- pmc(one)$p; orig_multi <- pmc(multi)$p
+first_multi <- strsplit(orig_multi, ";\t", fixed = TRUE)[[1]][1]
+invisible(dbExecute(sc, "UPDATE gse SET pubmed_id = NULL, pubmed_title = NULL WHERE gse = ?",
+                    params = list(one)))                   # lost its paper
+invisible(dbExecute(sc, "UPDATE gse SET pubmed_id = ? WHERE gse = ?",
+                    params = list(paste0("1;\t", first_multi), multi)))  # DB-only "1" + first
+dbDisconnect(sc)
+r3 <- enrichGSE(db, cache = cache, log_dir = scratch, refresh_pubmed_id = TRUE, verbose = FALSE)
+sc <- dbConnect(SQLite(), db)
+a <- pmc(one); b <- pmc(multi)
+ok(identical(a$p, orig_one) && a$t == "integer", "refresh restores a lost single PMID, stored as integer")
+ok(!is.na(a$pubmed_title), "refreshed PMID gets its pubmed_title")
+bp <- strsplit(b$p, ";\t", fixed = TRUE)[[1]]
+ok(bp[1] == "1" && bp[2] == first_multi &&
+   setequal(bp[-1], strsplit(orig_multi, ";\t", fixed = TRUE)[[1]]),
+   "refresh keeps DB-only IDs and order, appends NCBI's missing IDs")
+ok(r3$pubmed_id_refreshed == 2, "exactly the two altered series refreshed")
+ok(file.exists(file.path(scratch, "pubmed_id_refreshed.tsv")), "refresh log written")
+dbDisconnect(sc)
+r4 <- enrichGSE(db, cache = cache, log_dir = scratch, refresh_pubmed_id = TRUE, verbose = FALSE)
+ok(r4$pubmed_id_refreshed == 0, "refresh is idempotent")
+
 ## ---- loadHarvest append into the widened gse table ----
 sc <- dbConnect(SQLite(), db)
 row <- before[1, ]; row$gse <- "GSE_TEST_APPEND"; row$ID <- max(as.numeric(before$ID)) + 1

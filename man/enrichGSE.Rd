@@ -7,7 +7,8 @@
   \code{sra_study} (from \code{esummary db=gds}), and \code{pubmed_title},
   \code{pubmed_abstract} and \code{pubmed_mesh} (from \code{efetch db=pubmed}
   for the papers listed in \code{gse.pubmed_id}). Missing values are
-  \code{NULL}, never empty strings. Existing columns are not changed.
+  \code{NULL}, never empty strings. Existing columns are not changed, except
+  \code{pubmed_id} when \code{refresh_pubmed_id = TRUE}.
 
   The work is split into a fetch phase, which writes to a separate cache
   database and commits after every request (so the run can be stopped and
@@ -20,7 +21,7 @@
 enrichGSE(db = "data/GEOmetadb_update.sqlite",
           cache = file.path(dirname(db), "enrich_cache.sqlite"),
           log_dir = dirname(cache), sra = TRUE, pubmed = TRUE,
-          sra_max_age = 1, pubmed_recheck_days = 30,
+          refresh_pubmed_id = FALSE, sra_max_age = 1, pubmed_recheck_days = 30,
           sra_batch = 500L, pubmed_batch = 200L,
           api_key = Sys.getenv("NCBI_API_KEY"),
           email = Sys.getenv("NCBI_EMAIL"), verbose = TRUE)
@@ -34,6 +35,14 @@ enrichGSE(db = "data/GEOmetadb_update.sqlite",
     differ from \code{gse.pubmed_id}) and \code{*_failed.txt}.}
   \item{sra}{If \code{TRUE}, run the \code{esummary db=gds} fetch.}
   \item{pubmed}{If \code{TRUE}, run the \code{efetch db=pubmed} fetch.}
+  \item{refresh_pubmed_id}{If \code{TRUE}, merge the PubMed IDs NCBI currently
+    lists for each series (from the cached \code{esummary} answer) into
+    \code{gse.pubmed_id} before the PubMed fetch: existing IDs are kept in
+    their order and IDs only NCBI lists are appended, joined by
+    \code{";\\t"}; no ID is ever removed. Changed series are logged to
+    \code{pubmed_id_refreshed.tsv} in \code{log_dir}. This picks up papers
+    linked in GEO after a series was first harvested. Needs \code{sra = TRUE}
+    or a fresh cache.}
   \item{sra_max_age}{Series whose cached esummary answer is older than this many
     days are asked again. All series are asked; SRA links appear with a delay,
     so the answer is refreshed on every run rather than cached for good.}
@@ -61,7 +70,8 @@ enrichGSE(db = "data/GEOmetadb_update.sqlite",
   Invisibly, a list with \code{counts} (named integer vector), \code{sra_failed}
   and \code{pubmed_failed} (number of items left uncached), \code{not_found}
   (PMIDs PubMed did not return) and \code{changed} (number of \code{gse} rows
-  updated).
+  updated) and \code{pubmed_id_refreshed} (number of series whose
+  \code{pubmed_id} gained IDs).
 }
 \seealso{\code{\link{updateGEOmetadb}}, \code{\link{finalizeGEOmetadb}}}
 \examples{
