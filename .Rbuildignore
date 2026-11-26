@@ -11,3 +11,4 @@
 ^\.DS_Store$
 ^GEOmetadb\.Rcheck$
 ^GEOmetadb_.*\.tar\.gz$
+^docker$

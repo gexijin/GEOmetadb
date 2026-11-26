@@ -44,6 +44,22 @@ functions are additive.
   (The old `run_update_stream.R` crew orchestrator was **removed** 2026-07-19 —
   its bulk/CGI capability is folded into `updateGEOmetadb(source=)`; git history
   keeps it if the streaming straggler-immunity is ever wanted again.)
+- `docker/` — **server deployment** (weekly host-cron job; excluded from the
+  package build): `Dockerfile` (rocker/r-ver 4.6.1 + package from source,
+  build from repo root with `-f docker/Dockerfile`), `entrypoint.sh` (flock →
+  disk check → `update.R` → `publish.sh`), `update.R` (pre-clean WAL →
+  `updateGEOmetadb(skip=0)` → `finalizeGEOmetadb(gzip=FALSE)` → gates: integrity
+  ok, gse/gsm/gpl not shrunk vs `state/last_published.json`, completeness gaps
+  ≤ last + `COMPLETENESS_TOLERANCE`), `publish.sh` (pigz → temp in web dir →
+  hard-link old to `previous/` → atomic `mv`; `.md5` + `GEOmetadb.info.json`),
+  host-side `run.sh` (cron entry; `docker run --rm --user <data owner>`, mounts
+  `/data` `/www`; prints only on failure so cron MAILTO = alerts),
+  `geometadb.env.example`, `crontab.example`, `README.md` (setup steps).
+  Exit codes 0 ok / 1 error / 3 gates failed / 4 low disk / 75 locked.
+  Server DB is named `GEOmetadb.sqlite` in `/data` (bootstrap = rsync of
+  `GEOmetadb_update.sqlite` + `enrich_cache.sqlite`). Tested 2026-11-26 on a
+  schema-only DB (publish, lock, gate fail, `publish <id> force`, rotation);
+  arm64 + amd64 images build.
 - `tests/` — dev/integration tests (excluded from the build via `.Rbuildignore`)
 - `data/` — local working DBs, **gitignored** (too large to commit):
   - `GEOmetadb.sqlite` — the 18 GB 2024-03-06 source snapshot (never written to)

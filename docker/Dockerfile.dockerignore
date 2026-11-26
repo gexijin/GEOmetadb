@@ -1,0 +1,12 @@
+# Build context is the repo root; ship only what R CMD INSTALL + the job need.
+.git
+data
+tests
+memory
+scratchpad
+.claude
+*.Rcheck
+GEOmetadb_*.tar.gz
+vignettes/*.sqlite*
+vignettes/GEOmetadb_cache
+**/.DS_Store
