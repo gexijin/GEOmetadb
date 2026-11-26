@@ -10,9 +10,9 @@
   (4) by default enriches it with \code{\link{enrichGSE}}: BioProject and SRA
   study accessions, PubMed IDs merged from NCBI for \emph{all} series (so papers
   linked after a series was first harvested are picked up), and the papers'
-  title, abstract and MeSH terms. Before enriching it (5) runs
-  \code{\link{repairGSE}}, which completes series already in the database that
-  lack some or all of their sample/platform rows.
+  title, abstract and MeSH terms. After enriching it (5) runs
+  \code{\link{repairGSE}}, which brings the sample links of series already in
+  the database in line with GEO's current sample counts.
 
   The operation is additive, resumable, and idempotent: the source database is
   never modified (it is copied to \code{db_out} on first run), and because
@@ -61,9 +61,11 @@ updateGEOmetadb(target = Inf,
     loaded series; rerun \code{inst/scripts/run_enrich.R} to resume. Use
     \code{FALSE} for quick test runs.}
   \item{repair}{If \code{TRUE} (default), run \code{\link{repairGSE}} after
-    loading: series already in the database with no \code{gse_gsm} rows, or with
-    \code{gse_gsm} rows pointing at samples missing from \code{gsm}, are
-    re-harvested and only their missing rows inserted. \code{loadHarvest} skips
+    enriching: series already in the database with no \code{gse_gsm} rows,
+    \code{gse_gsm} rows pointing at samples missing from \code{gsm}, or a link
+    count different from GEO's sample count (cached by \code{enrichGSE}) are
+    re-harvested; missing rows are inserted and links to samples GEO no longer
+    lists under the series are removed. \code{loadHarvest} skips
     series already present, so without this a series loaded without its samples
     would never be completed. Series GEO lists with zero samples are re-checked
     on every run (a few hundred small FTP files, a minute or two).}

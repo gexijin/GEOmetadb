@@ -19,8 +19,19 @@
 ##   vacuum   run VACUUM (default TRUE).
 ##   analyze  run ANALYZE (default TRUE).
 ##   gzip     also write <db>.gz for hosting (default FALSE; slow on big files).
+##   cache    enrich_cache.sqlite with GEO's per-series sample counts (from
+##            enrichGSE); lets the completeness check tell expected sample-less
+##            series from real gaps and compare link counts with GEO.
 ##
-## Returns (invisibly): list(integrity, gse, gsm, gpl, size_bytes, gzip).
+## Completeness check (before VACUUM): counts series whose sample links
+## disagree with GEO (none / dangling / fewer or more than GEO's n_samples),
+## series with samples but no platform link, and samples in no series. The
+## counts are written to metaInfo ("completeness: ..." rows, plus
+## "completeness check date") and a warning is raised if any of the first five
+## is non-zero -- run repairGSE() before distributing.
+##
+## Returns (invisibly): list(integrity, gse, gsm, gpl, size_bytes, gzip,
+## completeness).
 #################################################################################
 
 finalizeGEOmetadb <-
@@ -28,6 +39,7 @@ function(db      = file.path("data", "GEOmetadb_update.sqlite"),
          vacuum  = TRUE,
          analyze = TRUE,
          gzip    = FALSE,
+         cache   = file.path(dirname(db), "enrich_cache.sqlite"),
          verbose = TRUE) {
 
     say <- function(...) if (verbose) message(sprintf(...))
@@ -44,6 +56,21 @@ function(db      = file.path("data", "GEOmetadb_update.sqlite"),
     ## Idempotent; SQLite maintains it automatically on later loads.
     say("ensuring index geoConvert_from_idx on geoConvert(from_acc, to_type)...")
     dbExecute(con, "CREATE INDEX IF NOT EXISTS geoConvert_from_idx ON geoConvert (from_acc, to_type)")
+
+    ## ---- completeness: sample links vs GEO -------------------------------
+    say("checking completeness (sample links vs GEO)...")
+    comp <- .completeness_counts(con, cache)
+    for (k in names(comp)) say("  %-40s %s", k, format(comp[[k]], big.mark = ","))
+    if (!attr(comp, "geo_counts_known"))
+        say("  (no GEO sample counts in %s: run enrichGSE() for the full check)", cache)
+    dbExecute(con, "DELETE FROM metaInfo WHERE name LIKE 'completeness%'")
+    dbAppendTable(con, "metaInfo", data.frame(
+        name  = c("completeness check date", paste("completeness:", gsub("_", " ", names(comp)))),
+        value = c(format(Sys.Date()), as.character(comp)), stringsAsFactors = FALSE))
+    bad <- comp[1:5]; bad <- bad[!is.na(bad) & bad > 0]
+    if (length(bad))
+        warning("incomplete series: ", paste(names(bad), bad, sep = "=", collapse = ", "),
+                " -- run repairGSE() before distributing.", call. = FALSE)
 
     if (vacuum)  { say("VACUUM (defragment/reclaim; rewrites the whole file)..."); dbExecute(con, "VACUUM") }
     if (analyze) { say("ANALYZE (refresh query-planner stats)...");                 dbExecute(con, "ANALYZE") }
@@ -76,5 +103,5 @@ function(db      = file.path("data", "GEOmetadb_update.sqlite"),
     }
 
     invisible(list(integrity = ic, gse = n_gse, gsm = n_gsm, gpl = n_gpl,
-                   size_bytes = size, gzip = gz_path))
+                   size_bytes = size, gzip = gz_path, completeness = comp))
 }

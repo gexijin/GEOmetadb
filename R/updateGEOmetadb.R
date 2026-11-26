@@ -39,15 +39,16 @@
 ##             for the same day, since its cache is kept in dirname(db_out).
 ##             A failure is logged, never undoes the harvest; rerun
 ##             inst/scripts/run_enrich.R to resume.
-##   repair    run repairGSE() after loading (default TRUE): re-harvests series
-##             already in the DB that have no gse_gsm rows or gse_gsm rows
-##             pointing at absent samples, and inserts only the missing gsm /
-##             gpl / gse_gsm / gse_gpl / geoConvert rows. Needed because
+##   repair    run repairGSE() after enrich (default TRUE): re-harvests series
+##             already in the DB whose sample links disagree with GEO -- none
+##             at all, links to absent gsm rows, or a link count different from
+##             GEO's n_samples (cached by enrichGSE) -- inserts the missing
+##             gsm / gpl / gse_gsm / gse_gpl / geoConvert rows and prunes links
+##             to samples GEO no longer lists under the series. Needed because
 ##             loadHarvest() skips any series already present, so a series
-##             loaded without its samples (as ~4.4k were in the 2024-03 source
-##             snapshot) would otherwise never be completed. Series GEO lists
-##             with zero samples are re-checked each run (a few hundred tiny
-##             FTP files, ~1-2 min).
+##             loaded without (all) its samples would otherwise never be
+##             completed. Series GEO lists with zero samples are re-checked
+##             each run (a few hundred tiny FTP files, ~1-2 min).
 ##
 ## Returns (invisibly) a list: added_series, added_samples, total_series, db,
 ## repair (repairGSE()'s result, or NULL if skipped/failed),
@@ -193,18 +194,6 @@ function(target   = Inf,
 
     dbDisconnect(con)                           # repair/enrich open their own writer
 
-    ## ---- repair: complete series that are present but lack their samples --
-    rp <- NULL
-    if (repair) {
-        logmsg("repairing series present without (all) their samples...")
-        rp <- tryCatch(repairGSE(db_out, batch = batch, cores = cores, source = source,
-                                 api_key = api_key, log_file = log_file,
-                                 verbose = verbose),
-                       error = function(e) {
-                           logmsg("REPAIR FAILED: %s -- harvest is unaffected; rerun repairGSE()",
-                                  conditionMessage(e)); NULL })
-    }
-
     ## ---- enrich: SRA/BioProject + PubMed (incl. new PMIDs for OLD series) --
     en <- NULL
     if (enrich) {
@@ -221,6 +210,22 @@ function(target   = Inf,
                        sprintf(" (%d series / %d PMIDs uncached -- withdrawn series never resolve; rerun run_enrich.R for the rest)",
                                en$sra_failed, en$pubmed_failed) else "")
     }
+
+    ## ---- repair: series present without (all) their samples, after enrich
+    ## so the GEO sample counts it compares against (esummary n_samples, cached
+    ## by enrichGSE) are fresh. Without a cache it still fixes no-link/dangling.
+    rp <- NULL
+    if (repair) {
+        logmsg("repairing series present without (all) their samples...")
+        rp <- tryCatch(repairGSE(db_out, cache = file.path(dirname(db_out), "enrich_cache.sqlite"),
+                                 batch = batch, cores = cores, source = source,
+                                 api_key = api_key, log_file = log_file,
+                                 verbose = verbose),
+                       error = function(e) {
+                           logmsg("REPAIR FAILED: %s -- harvest is unaffected; rerun repairGSE()",
+                                  conditionMessage(e)); NULL })
+    }
+
 
     invisible(list(added_series = tot_series, added_samples = tot_sm,
                    total_series = final_gse, db = db_out, repair = rp, enrich = en))

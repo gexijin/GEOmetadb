@@ -76,7 +76,9 @@
            function(p) unique(p[grepl("^[0-9]+$", p)]))
 }
 
-## ---- esummary db=gds -> data.frame(gse, bioproject, sra_study, pubmedids) ----
+## ---- esummary db=gds -> data.frame(gse, bioproject, sra_study, pubmedids,
+## n_samples). n_samples is GEO's current sample count for the series; it is
+## cached for repairGSE()/findIncompleteGSE(), not written to the gse table.
 .parse_gds_summary <- function(txt) {
     res <- jsonlite::fromJSON(txt, simplifyVector = FALSE)$result
     uids <- unlist(res$uids)
@@ -91,6 +93,8 @@
                    sra_study = if (length(sra)) paste(sra, collapse = ";\t")
                                else NA_character_,
                    pubmedids = paste(unlist(r$pubmedids), collapse = ";\t"),
+                   n_samples = if (is.null(r$n_samples)) NA_integer_
+                               else as.integer(r$n_samples),
                    stringsAsFactors = FALSE)
     })
     df <- do.call(rbind, rows)
@@ -157,7 +161,12 @@
     cc <- dbConnect(SQLite(), path)
     dbExecute(cc, "PRAGMA journal_mode=WAL")
     dbExecute(cc, "CREATE TABLE IF NOT EXISTS gds_summary (gse TEXT PRIMARY KEY,
-                   bioproject TEXT, sra_study TEXT, pubmedids TEXT, fetched TEXT)")
+                   bioproject TEXT, sra_study TEXT, pubmedids TEXT, fetched TEXT,
+                   n_samples INTEGER)")
+    ## caches made before n_samples was kept: add the column (rows without it
+    ## count as stale, so the next esummary pass fills them)
+    if (!"n_samples" %in% dbListFields(cc, "gds_summary"))
+        dbExecute(cc, "ALTER TABLE gds_summary ADD COLUMN n_samples INTEGER")
     dbExecute(cc, "CREATE TABLE IF NOT EXISTS pubmed (pmid TEXT PRIMARY KEY,
                    status TEXT, title TEXT, abstract TEXT, mesh TEXT, fetched TEXT)")
     cc
@@ -203,7 +212,8 @@ function(db = "data/GEOmetadb_update.sqlite",
     n_sra_fail <- 0L
     if (sra) {
         fresh <- dbGetQuery(cc, sprintf(
-            "SELECT gse FROM gds_summary WHERE fetched >= datetime('now','localtime','-%f days')",
+            "SELECT gse FROM gds_summary WHERE fetched >= datetime('now','localtime','-%f days')
+             AND n_samples IS NOT NULL",
             as.numeric(sra_max_age)))$gse
         todo <- setdiff(g$gse, fresh)
         todo <- todo[order(as.integer(sub("^GSE", "", todo)))]

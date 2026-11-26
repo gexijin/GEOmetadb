@@ -30,7 +30,10 @@ enrichGSE(db = "data/GEOmetadb_update.sqlite",
 \arguments{
   \item{db}{Path to the GEOmetadb working copy to enrich (written in place).}
   \item{cache}{Path to the fetch cache SQLite file (created if absent). Keep it
-    between runs: it is what makes later runs incremental.}
+    between runs: it is what makes later runs incremental. It also keeps GEO's
+    current sample count per series (\code{esummary n_samples}), which
+    \code{\link{repairGSE}} and \code{\link{finalizeGEOmetadb}} compare with the
+    database's sample links.}
   \item{log_dir}{Directory for \code{pubmed_not_found.txt},
     \code{pubmed_id_discrepancies.tsv} (series whose current PubMed IDs at NCBI
     differ from \code{gse.pubmed_id}) and \code{*_failed.txt}.}

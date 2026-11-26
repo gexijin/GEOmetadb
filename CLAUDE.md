@@ -23,11 +23,18 @@ functions are additive.
     `gse.pubmed_id` (`refresh_pubmed_id=TRUE` default) and adds
     `gse.bioproject`/`sra_study`/`pubmed_title`/`pubmed_abstract`/`pubmed_mesh`
     from E-utilities (see Enrich)
-  - `repairGSE.R` — exported `repairGSE()` / `findIncompleteGSE()`: completes
-    series present in `gse` without (all) their samples — no `gse_gsm` rows, or
-    `gse_gsm` → absent `gsm`. Re-harvests via FTP, inserts ONLY missing
-    gsm/gpl/gse_gsm/gse_gpl/geoConvert rows, never touches the `gse` row.
-    Run by `updateGEOmetadb(repair=TRUE)` (default) before enrich.
+  - `repairGSE.R` — exported `repairGSE()` / `findIncompleteGSE()`: brings
+    sample links of series already in `gse` in line with GEO — `nolink` (no
+    `gse_gsm`), `dangling` (`gse_gsm` → absent `gsm`), and with the enrich
+    cache `short`/`extra` (link count ≠ GEO's esummary `n_samples`, which
+    `enrichGSE()` now caches in `gds_summary.n_samples`). Re-harvests via FTP,
+    inserts missing gsm/gpl/gse_gsm/gse_gpl/geoConvert rows, and (`prune=TRUE`)
+    deletes links to samples GEO no longer lists — ONLY when the harvested
+    sample count == GEO's n_samples; never deletes gsm rows, never touches
+    the `gse` row. Run by `updateGEOmetadb(repair=TRUE)` (default) AFTER
+    enrich so n_samples is fresh. `finalizeGEOmetadb()` runs a completeness
+    check (`.completeness_counts`) → `metaInfo` "completeness: ..." rows +
+    warning if any real gap remains.
   - `finalizeGEOmetadb.R` — exported `finalizeGEOmetadb()`: VACUUM → ANALYZE →
     integrity_check (+ optional gzip), prints the manual swap/host steps
   - (pre-existing: `geoConvert.R`, `columnDescriptions.R`, `getSQLiteFile.R`, `getBiocPlatformMap.R`)

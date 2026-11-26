@@ -62,20 +62,24 @@ An update proceeds in six stages; the first five are wrapped by `updateGEOmetadb
 3. **Load** (`loadHarvest()`) -- write the `gse`, `gsm`, `gpl`, `gse_gsm`,
    `gse_gpl`, and `geoConvert` rows in a single transaction, continuing the
    integer `ID` serials and skipping any series already present.
-4. **Repair** (`repairGSE()`, run by `updateGEOmetadb(repair = TRUE)`, the
-   default) -- because loading skips series already present, a series stored
-   without its samples would never be completed. This stage finds series with
-   no `gse_gsm` rows, or with `gse_gsm` rows pointing at samples missing from
-   `gsm` (`findIncompleteGSE()`), re-harvests them and inserts only the missing
-   `gsm`/`gpl`/`gse_gsm`/`gse_gpl`/`geoConvert` rows. The 2024-03 source
-   snapshot had about 4,400 such series, mostly made public in February 2024.
-5. **Enrich** (`enrichGSE()`, run by `updateGEOmetadb(enrich = TRUE)`, the
+4. **Enrich** (`enrichGSE()`, run by `updateGEOmetadb(enrich = TRUE)`, the
    default) -- merge NCBI's current PubMed IDs into `gse.pubmed_id` for **all**
    series (old ones included), and fill the `gse` columns `bioproject`,
    `sra_study`, `pubmed_title`, `pubmed_abstract` and `pubmed_mesh` from
    E-utilities (`esummary db=gds`, `efetch db=pubmed`).
-6. **Finalize** (`finalizeGEOmetadb()`) -- `VACUUM` + `ANALYZE` + integrity
-   check on the working copy.
+5. **Repair** (`repairGSE()`, run by `updateGEOmetadb(repair = TRUE)`, the
+   default, after enriching) -- because loading skips series already present,
+   a series stored without (all of) its samples would never be completed. This
+   stage finds series whose sample links disagree with GEO -- no `gse_gsm` rows,
+   rows pointing at samples missing from `gsm`, or a link count different from
+   GEO's sample count, which `enrichGSE()` caches (`findIncompleteGSE()`) --
+   re-harvests them, inserts the missing `gsm`/`gpl`/`gse_gsm`/`gse_gpl`/
+   `geoConvert` rows and removes links to samples GEO no longer lists under the
+   series. The 2024-03 source snapshot had about 4,400 such series, mostly made
+   public in February 2024; series also keep gaining samples after release.
+6. **Finalize** (`finalizeGEOmetadb()`) -- completeness check (counts written
+   to `metaInfo`; warns if any series' samples disagree with GEO), then
+   `VACUUM` + `ANALYZE` + integrity check on the working copy.
 
 # Prerequisites
 
@@ -147,8 +151,8 @@ Useful arguments to `updateGEOmetadb()`:
   mirror yet (default 500). See the frontier note below.
 * `enrich` -- run `enrichGSE()` after loading (default `TRUE`; about 40
   minutes on a full database). Pass `FALSE` for quick test runs.
-* `repair` -- run `repairGSE()` after loading (default `TRUE`; a minute or
-  two once the backlog is cleared).
+* `repair` -- run `repairGSE()` after enriching (default `TRUE`; a few
+  minutes once the backlog is cleared).
 
 ## Resuming
 
