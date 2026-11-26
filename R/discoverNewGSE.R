@@ -29,43 +29,64 @@ function(db_file = 'data/GEOmetadb.sqlite',
     pause <- if (nzchar(api_key)) 0.11 else 0.34   # respect E-utilities rate limit
     say   <- function(...) if (verbose) message(sprintf(...))
 
-    ## robust GET with exponential backoff
-    http_get <- function(u, tries = 5L) {
+    ## POST (so api_key travels in the body, never in a URL that could end up in
+    ## a warning, log or e-mail) with backoff. A response only counts if it is
+    ## HTTP 200, carries no <ERROR>, and passes `ok` -- E-utilities can answer
+    ## 200 with an error document or a short IdList under load.
+    esearch <- function(retstart, retmax, ok, tries = 5L) {
+        p <- list(db = 'gds', term = 'GSE[ETYP]', retstart = retstart,
+                  retmax = retmax, tool = 'GEOmetadb', api_key = api_key)
+        p <- p[nzchar(unlist(p))]
+        body <- paste(names(p), vapply(p, function(v) curl::curl_escape(as.character(v)), ''),
+                      sep = '=', collapse = '&')
+        last <- 'unknown error'
         for (i in seq_len(tries)) {
-            txt <- tryCatch(
-                paste(readLines(url(u, method = 'libcurl', encoding = 'UTF-8'),
-                                warn = FALSE), collapse = '\n'),
-                error = function(e) NULL)
-            if (!is.null(txt) && nzchar(txt)) return(txt)
+            h <- curl::new_handle(post = TRUE, postfields = body, timeout = 300L,
+                                  connecttimeout = 30L)
+            curl::handle_setheaders(h, 'Content-Type' = 'application/x-www-form-urlencoded')
+            res <- tryCatch(curl::curl_fetch_memory(paste0(eutils, '/esearch.fcgi'), handle = h),
+                            error = function(e) { last <<- conditionMessage(e); NULL })
+            if (!is.null(res)) {
+                txt <- rawToChar(res$content)
+                if (res$status_code != 200L)               last <- sprintf('HTTP %d', res$status_code)
+                else if (grepl('<ERROR>', txt, fixed = TRUE)) last <- substr(sub('.*<ERROR>([^<]*)</ERROR>.*', '\\1', txt), 1, 200)
+                else if (!isTRUE(ok(txt)))                  last <- 'incomplete response'
+                else return(txt)
+            }
             Sys.sleep(2^i)
         }
-        stop('HTTP request failed after ', tries, ' tries:\n  ', u)
+        stop(sprintf('esearch (retstart=%d) failed after %d tries: %s', retstart, tries, last))
     }
-
-    esearch_url <- function(retstart, retmax) {
-        u <- sprintf('%s/esearch.fcgi?db=gds&term=%s&retstart=%d&retmax=%d',
-                     eutils, utils::URLencode('GSE[ETYP]', reserved = TRUE),
-                     retstart, retmax)
-        if (nzchar(api_key)) u <- paste0(u, '&api_key=', api_key)
-        u
-    }
+    ## the TOTAL count is the first <Count> (later ones belong to the
+    ## translation stack); ids are the <Id> elements of the IdList
+    first_count <- function(xml)
+        as.integer(gsub('</?Count>', '', regmatches(xml, regexpr('<Count>[0-9]+</Count>', xml))))
+    get_ids <- function(xml)
+        as.integer(regmatches(xml, gregexpr('(?<=<Id>)[0-9]+(?=</Id>)', xml, perl = TRUE))[[1]])
 
     ## ---- 1. enumerate all current GSE UIDs -------------------------------
-    head_xml <- http_get(esearch_url(0L, 0L))
-    count <- as.integer(sub('.*<Count>([0-9]+)</Count>.*', '\\1', head_xml))
-    if (is.na(count)) stop('Could not read <Count> from esearch response.')
+    head_xml <- esearch(0L, 0L, ok = function(x) { n <- first_count(x); length(n) == 1L && !is.na(n) && n > 0L })
+    count <- first_count(head_xml)
     say('GEO currently reports %d GSE series.', count)
 
     uids <- integer(0)
     for (start in seq(0L, count - 1L, by = PAGE)) {
-        xml <- http_get(esearch_url(start, PAGE))
-        ids <- as.integer(regmatches(
-            xml, gregexpr('(?<=<Id>)[0-9]+(?=</Id>)', xml, perl = TRUE))[[1]])
-        uids <- c(uids, ids)
+        ## every page but the last must be full; the last may drift a little
+        ## if series appear or are withdrawn while we page
+        want <- min(PAGE, count - start)
+        xml <- esearch(start, PAGE, ok = function(x) {
+            n <- length(get_ids(x))
+            if (want == PAGE) n == PAGE else n > 0L })
+        uids <- c(uids, get_ids(xml))
         say('  ...%d / %d UIDs', length(uids), count)
         Sys.sleep(pause)
     }
     uids <- unique(uids)
+    ## pages can shift by a few if GEO changes mid-enumeration; a larger
+    ## shortfall means a lost page -- fail rather than silently miss series
+    if (length(uids) < count - 1000L)
+        stop(sprintf('esearch returned %d unique UIDs but reported %d -- incomplete enumeration',
+                     length(uids), count))
 
     ## guard: every UID must be in the GSE band, else accession math is unsafe
     bad <- uids[uids < 200000000L | uids >= 300000000L]

@@ -11,7 +11,12 @@ functions are additive.
 ## Repository layout
 - `R/` — package functions (auto-exported via NAMESPACE `exportPattern`):
   - `discoverNewGSE.R` — find GSE accessions in GEO but not in the local DB
-  - `fetchSoft.R` — SOFT fetchers (`.geo_get_ftp`, `.geo_get`)
+  - `fetchSoft.R` — SOFT fetchers (`.geo_get_ftp`, `.geo_get`) on `curl`:
+    404/410 fail at once (`http_permanent`), only network errors/408/429/5xx
+    retry; truncated transfers and corrupt `.gz` are errors (pipe path signals
+    gzip failure in-band with a marker line; small files verified with
+    `memDecompress`); error messages never contain URLs. Output verified
+    byte-identical to the old `url()` code. `tests/test_fetchSoft.R`.
   - `parseGeoSoft.R` — parse SOFT text → entities (the storage-convention rules)
   - `harvestGSE.R` — fetch + map a series to schema rows (`harvestGSE`)
   - `harvestGPL.R` — fetch platform rows
@@ -150,9 +155,15 @@ functions are additive.
   drops the `!Platform_sample_id`/`!Platform_series_id` lines before parsing or it
   OOMs. Also: CGI series records carry NO platform, so the CGI pass backfills
   referenced-but-absent GPLs via `harvestGPL`.
-- **Timeouts**: libcurl transfer cap is 120 s (`fetchSoft.R`/`harvestGSE.R`) and
-  the stream's per-task timeout defaults to 120 s — dormant now that skip-table
-  makes normal series ~6–15 s.
+- **Timeouts**: FTP/CGI fetches have no total cap; a transfer stalling below
+  1 kB/s for 60 s is aborted (connect timeout 30 s). CGI also has a 300 s cap.
+- **API key hygiene**: `discoverNewGSE` POSTs to esearch so `api_key` is never
+  in a URL (base `url()` warnings echo the full URL, key included);
+  `docker/update.R` also redacts `api_key=`/the key from all logs, and only
+  `public_info.json` (no warnings) is published to the web.
+- **Discovery completeness**: every esearch page but the last must hold
+  exactly 100k IDs, `<ERROR>` bodies are retried, and the run stops if the
+  unique UIDs fall >1000 short of `<Count>` (first `<Count>` tag = total).
 - **macOS fork bug (batch only)**: `mclapply` forks in `run_update.R` crash in
   objc/CoreFoundation during libcurl init unless
   `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`. `run_update_stream.R` uses crew

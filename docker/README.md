@@ -32,6 +32,7 @@ HOST_WWW_DIR/                       (mounted at /www)
   GEOmetadb.sqlite.gz               the public download (~1.7 GB)
   GEOmetadb.sqlite.gz.md5
   GEOmetadb.info.json               date, counts and completeness of this build
+                                    (public copy: warnings and gate details stay in runs/<id>/info.json)
   previous/GEOmetadb_<date>.sqlite.gz   last build(s), for rollback
 ```
 

@@ -13,20 +13,7 @@
 
 .EUTILS_PAUSE <- function(api_key) if (nzchar(api_key)) 0.11 else 0.34
 
-.geo_get <- function(acc, targ, tries = 5L) {
-    op <- options(timeout = 120); on.exit(options(op))   # per-request transfer cap
-    u <- sprintf(paste0("https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi",
-                        "?acc=%s&targ=%s&form=text&view=brief"), acc, targ)
-    for (i in seq_len(tries)) {
-        txt <- tryCatch(
-            paste(readLines(url(u, method = "libcurl", encoding = "UTF-8"),
-                            warn = FALSE), collapse = "\n"),
-            error = function(e) NULL)
-        if (!is.null(txt) && nzchar(txt)) return(txt)
-        Sys.sleep(2^i)
-    }
-    stop("GEO fetch failed after ", tries, " tries: ", acc, " (targ=", targ, ")")
-}
+## .geo_get() (the acc.cgi fetcher) lives in fetchSoft.R.
 
 ## generic: map an entity's "<prefix>_<col>" keys to a named list of columns,
 ## applying ";\t" joining, ISO dates, numeric casts and the contact composite.

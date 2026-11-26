@@ -28,11 +28,22 @@ skip     <- as.integer(env("SKIP", "0"))
 tol      <- as.integer(env("COMPLETENESS_TOLERANCE", "50"))
 dir.create(run_dir, recursive = TRUE, showWarnings = FALSE)
 
+## Never let the NCBI key reach a log, the failure e-mail or the web: mask
+## "api_key=..." and the literal key in everything this script prints/stores.
+api_key <- Sys.getenv("NCBI_API_KEY")
+redact <- function(x) {
+    x <- gsub("api_key=[^&'\" \t\r\n]+", "api_key=REDACTED", x)
+    if (nchar(api_key) >= 8) x <- gsub(api_key, "REDACTED", x, fixed = TRUE)
+    x
+}
 say <- function(...) cat(sprintf("[%s] %s\n", format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
-                                 sprintf(...)))
+                                 redact(sprintf(...))))
+## run a step; on error log the (redacted) message and exit 1
+step <- function(what, expr) tryCatch(expr, error = function(e) {
+    say("ERROR in %s: %s", what, conditionMessage(e)); quit(save = "no", status = 1) })
 warns <- character(0)
 keep_warnings <- function(expr) withCallingHandlers(expr, warning = function(w) {
-    warns <<- c(warns, conditionMessage(w)); say("WARNING: %s", conditionMessage(w))
+    warns <<- c(warns, redact(conditionMessage(w))); say("WARNING: %s", conditionMessage(w))
     invokeRestart("muffleWarning")
 })
 counts <- function() {
@@ -57,14 +68,15 @@ say("start: db=%s gse=%d gsm=%d gpl=%d (cores=%d batch=%d skip=%d target=%s)",
 t0 <- Sys.time()
 
 ## ---- update -----------------------------------------------------------------
-res <- keep_warnings(updateGEOmetadb(
+res <- step("updateGEOmetadb", keep_warnings(updateGEOmetadb(
     target = target, db_out = db, db_src = db, batch = batch, cores = cores,
     skip = skip, source = "ftp", discover = TRUE, scratch = run_dir,
-    enrich = flag("ENRICH", "TRUE"), repair = flag("REPAIR", "TRUE"), verbose = TRUE))
+    enrich = flag("ENRICH", "TRUE"), repair = flag("REPAIR", "TRUE"), verbose = TRUE)))
 
 ## ---- finalize (no gzip here: publish.sh compresses with pigz) -------------
 say("finalizing (index, completeness, VACUUM, ANALYZE, integrity_check)...")
-fin <- keep_warnings(finalizeGEOmetadb(db, gzip = FALSE, cache = cache, verbose = FALSE))
+fin <- step("finalizeGEOmetadb",
+            keep_warnings(finalizeGEOmetadb(db, gzip = FALSE, cache = cache, verbose = FALSE)))
 after <- counts()
 comp  <- fin$completeness
 gaps  <- sum(comp[1:5], na.rm = TRUE)           # real gaps (GEO has samples we lack)
@@ -103,8 +115,14 @@ info <- list(
                             res$enrich[vapply(res$enrich, function(x) is.atomic(x) && length(x) == 1, TRUE)],
     gate_failures     = fail,
     warnings          = unique(warns))
-jsonlite::write_json(info, file.path(run_dir, "info.json"), auto_unbox = TRUE,
-                     pretty = TRUE, null = "null", digits = NA)
+## info.json (private, run dir) has everything; public_info.json is what
+## publish.sh puts on the web -- no warnings/gate details, which can carry
+## internal paths or messages.
+wj <- function(x, f) jsonlite::write_json(x, file.path(run_dir, f), auto_unbox = TRUE,
+                                          pretty = TRUE, null = "null", digits = NA)
+wj(info, "info.json")
+wj(info[c("status", "run_id", "finished", "package_version", "counts", "added",
+          "integrity", "db_bytes", "completeness")], "public_info.json")
 
 say("summary: +%d series, +%d samples, +%d platforms -> gse=%d gsm=%d gpl=%d; %.1f GB; %.0f min",
     info$added$gse, info$added$gsm, info$added$gpl, after[["gse"]], after[["gsm"]],

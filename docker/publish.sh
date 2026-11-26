@@ -22,7 +22,8 @@ KEEP_PREVIOUS=${KEEP_PREVIOUS:-1}
 CORES=${CORES:-8}
 log() { echo "[$(date '+%F %T')] $*"; }
 
-[ -f "$RUN_DIR/info.json" ] || { log "no $RUN_DIR/info.json -- run did not finish"; exit 1; }
+[ -f "$RUN_DIR/info.json" ] && [ -f "$RUN_DIR/public_info.json" ] \
+  || { log "no info.json/public_info.json in $RUN_DIR -- run did not finish"; exit 1; }
 grep -q '"integrity": "ok"' "$RUN_DIR/info.json" || { log "run $RUN_DIR: integrity not ok -- refusing"; exit 3; }
 if ! grep -q '"status": "ok"' "$RUN_DIR/info.json"; then
   [ "${2:-}" = force ] || { log "run $RUN_DIR did not pass its gates (add 'force' to publish anyway)"; exit 3; }
@@ -53,7 +54,7 @@ fi
 
 # 3. swap in: data first, then its checksum and info
 printf '%s  %s\n' "$md5" "$NAME" > "$tmp.md5"
-cp "$RUN_DIR/info.json" "$tmp.json"
+cp "$RUN_DIR/public_info.json" "$tmp.json"      # public: no warnings / internals
 chmod 0644 "$tmp" "$tmp.md5" "$tmp.json"
 mv -f "$tmp"      "$WWW_DIR/$NAME"
 mv -f "$tmp.md5"  "$WWW_DIR/$NAME.md5"
