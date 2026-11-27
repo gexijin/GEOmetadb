@@ -189,9 +189,12 @@ in `geomine_label/`:
 
 The **run id** is `stage1-auto-<snapshot timestamp>`. It comes from the data,
 not the calendar, so a killed run's in-flight Batch jobs are reattached when
-it is rerun on the same DB. (`run_update.R --label` also resumes an unfinished
-one, recorded in `state/pending.env`, before updating, while the DB still has
-that timestamp.) If GSEs stay unresolved after the repair
+it is rerun on the same DB. An update would change that timestamp, so
+`run_update.R` resumes an unfinished run (recorded in `state/pending.env`)
+before update, enrich or repair touch the DB, with or without `--label`, as
+long as `OPENAI_API_KEY` is set; without the key it warns that the run's
+in-flight batches will not be collected. A failed run is an error and is never
+mistaken for "unresolved": that needs GEOmine's own report of unresolved GSEs. If GSEs stay unresolved after the repair
 round, the finished labels are published anyway and the unresolved ones are
 listed again by the next run. A GSE that can never be labelled belongs in
 GEOmine's `config/stage1_known_unlabelable.txt`; that is a GEOmine commit,
@@ -211,7 +214,7 @@ already registered:
 
 | gate | default | why |
 |---|---|---|
-| total grew | n/a | GEOmetadb updates are additive |
+| total did not shrink | n/a | GEOmetadb updates are additive (equal is fine: enrich/repair runs and weeks with no new series write a new timestamp too) |
 | new series ≤ `LABEL_MAX_NEW` | 20,000 | a week is ~700; far more means something upstream changed |
 | neither 1a nor 1b dropped by more than `LABEL_MAX_DROP` | 2,000 | sample repairs legitimately move series 1b→1a (1,390 on 2026-11-25) |
 
@@ -252,7 +255,8 @@ writes a new timestamp that goes through the normal gates.
   into the DB, loading skips series already present, and an unfinished label
   run is resumed first.
 - **Secrets:** both keys live only in `geometadb.env` (passed with
-  `--env-file`). Logs mask them, and the published info files carry neither.
+  `--env-file`). `run_update.R` masks them in its own messages, GEOmine never
+  prints them, and the published info files carry neither.
 - **Known limitation:** the pipeline is additive. Edits made on GEO after a
   series was harvested are refreshed only for PubMed IDs (enrich) and missing
   samples (repair).

@@ -200,14 +200,27 @@ say("run %s: steps=%s db=%s | gse=%d gsm=%d gpl=%d", run_id, paste(steps, collap
     db, before[["gse"]], before[["gsm"]], before[["gpl"]])
 
 ## ---- an unfinished label run (killed while its Batch was out) goes first ----------
-## Its run id comes from the DB timestamp, which is unchanged since: resuming
-## reattaches to the in-flight batches instead of paying for them again.
+## Its run id comes from the DB timestamp. update/enrich/repair are about to write
+## a new one, after which its in-flight (already paid) batches could never be
+## collected. So resume it now, while the timestamp still matches -- whether or not
+## this run labels: curation is normally the separate run_label.R job.
 pending <- file.path(label_dir, "state", "pending.env")
-if ("label" %in% steps && "update" %in% steps && file.exists(pending)) {
-    p_ts <- sub("^SNAPSHOT_TS=", "", grep("^SNAPSHOT_TS=", readLines(pending), value = TRUE))
-    if (length(p_ts) && identical(p_ts[1], db_timestamp())) {
-        say("resuming the unfinished label run for '%s' before updating", p_ts[1])
-        info$label_resumed <- list(snapshot = p_ts[1], exit = run_label("run"))
+if (any(c("update", "enrich", "repair") %in% steps) && file.exists(pending) && file.exists(db)) {
+    p_ts <- sub("^SNAPSHOT_TS=", "", grep("^SNAPSHOT_TS=", readLines(pending, warn = FALSE), value = TRUE))
+    cur  <- tryCatch(db_timestamp(), error = function(e) NA_character_)
+    if (length(p_ts) && identical(p_ts[1], cur)) {
+        if (nzchar(Sys.getenv("OPENAI_API_KEY"))) {
+            say("resuming the unfinished label run for '%s' before changing the DB", p_ts[1])
+            ex <- run_label("run")
+            info$label_resumed <- list(snapshot = p_ts[1], exit = ex)
+            if (!ex %in% c(0L, 2L))
+                warns <- c(warns, sprintf("resumed label run for '%s' failed (exit %d); see label.log",
+                                          p_ts[1], ex))
+        } else {
+            warns <- c(warns, sprintf(paste0("unfinished label run for '%s' is abandoned (no OPENAI_API_KEY): ",
+                                             "its in-flight batches will not be collected"), p_ts[1]))
+            say("WARNING: %s", tail(warns, 1))
+        }
     }
 }
 

@@ -7,8 +7,9 @@
 #                     OpenAI Batch API and WAIT for it (usually 1-2 h, at most ~24 h),
 #                     then publish annotations.csv + annotations.info.json
 #   label.sh force    the same, registering the partition despite failed gates
-#   label.sh check    gates (dry run) + GEOmine preflight; no paid call, nothing written
-#                     except the working copy of the code
+#   label.sh check    gates (dry run) + GEOmine preflight; no paid call and the
+#                     registry is untouched (GEOmine's selector does refresh its
+#                     work lists and routing-index cache in data/, as any run does)
 #
 # Called by run_label.R / run_update.R while they hold the update lock, so the DB cannot change
 # underneath (no frozen snapshot is needed). Settings from the environment:
@@ -76,7 +77,8 @@ say "snapshot '$ts', run $GEOMINE_RUN_ID, GEOmine ${GEOMINE_CODE_REVISION:0:12} 
 
 # ---- check: no paid call, real registry untouched ---------------------------------
 if [ "$mode" = check ]; then
-  tmpreg=$(mktemp -d)/label_partitions.tsv
+  tmpdir=$(mktemp -d); trap 'rm -rf "$tmpdir"' EXIT
+  tmpreg="$tmpdir/label_partitions.tsv"
   [ -s "$GEOMINE_LABEL_PARTITIONS" ] && cp "$GEOMINE_LABEL_PARTITIONS" "$tmpreg"
   GEOMINE_LABEL_PARTITIONS="$tmpreg" Rscript "$HERE/register_partition.R" 2>&1 | tee -a "$LOG"
   st=${PIPESTATUS[0]}; [ "$st" -eq 0 ] || { say "gates would refuse this snapshot"; exit "$st"; }
@@ -118,7 +120,14 @@ for v in 1a 1b; do
   [ -s "$f" ] && unresolved=$((unresolved + $(grep -c . "$f")))
 done
 if [ "$st" -ne 0 ]; then
-  [ "$unresolved" -gt 0 ] || die "run_stage1_update.sh failed (exit $st); the next run resumes $GEOMINE_RUN_ID first"
+  # "Unresolved" only when GEOmine got through BOTH variants and said so itself;
+  # any other failure (it stops at the first error) may have left a batch in
+  # flight, so pending.env stays and the run is an error -- even if a retry list
+  # from a variant that did finish exists.
+  if [ "$unresolved" -eq 0 ] \
+     || ! since "$mark" | grep 'Stage 1 update finished with [0-9]* unresolved GSEs; rerun' >/dev/null; then
+    die "run_stage1_update.sh failed (exit $st); rerunning resumes $GEOMINE_RUN_ID"
+  fi
   # GEOmine stops before make_report.R when GSEs stay unresolved. Publish the labels
   # that did finish; the unresolved ones are not terminal, so the next run's
   # selector lists them again.

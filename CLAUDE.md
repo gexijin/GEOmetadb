@@ -62,10 +62,14 @@ functions are additive.
   --tolerance --keep-previous --force --label`; every option also from env (STEPS, DB,
   PUBLISH_DIR, ...). Per run `<db dir>/runs/<YYYYmmdd-HHMMSS>/` = scratch +
   `label.log` + `info.json` written LAST on every exit. Redacts the NCBI and
-  OpenAI keys from all output. An unfinished label run (`geomine_label/state/
-  pending.env`, same DB timestamp) is resumed BEFORE the update. enrich/repair
-  without update write a new metaInfo `creation timestamp` (update always does)
-  so labelling never sees a changed file under a labelled timestamp.
+  OpenAI keys from its own messages (label.sh/GEOmine output streams through
+  unfiltered; neither prints keys). An unfinished label run (`geomine_label/
+  state/pending.env`, same DB timestamp) is resumed BEFORE update/enrich/repair
+  write a new timestamp, even without `--label` (needs OPENAI_API_KEY, else a
+  warning: its in-flight batches would be lost). enrich/repair without update
+  write a new metaInfo `creation timestamp` (update always does) so labelling
+  never sees a changed file under a labelled timestamp; the label gates accept
+  an unchanged total (they refuse only a SHRINKING one).
   Exit 0 ok / 1 error / 3 publish gates failed / 5 label gates refused /
   6 label failed (data part fine) / 75 locked. Lock = an
   EXCLUSIVE transaction on `<db dir>/.update.lock` held for the whole run
@@ -106,7 +110,8 @@ functions are additive.
   `annotations.csv` + `annotations.info.json` into `ANNOTATIONS_DIR` [default
   db dir]). Needs the Stage-1 store at `geomine_label/data/geomine.sqlite`
   (bootstrapped once from `~/Documents/research/GEOmine/data/geomine.sqlite`).
-  Tested 2026-11-27 in the image: `tests/test_label_gates.sh` PASS; the 2-series
+  Tested 2026-11-27 in the image: `tests/test_label_gates.sh` + `tests/test_label_sh.sh`
+  (outcome handling with stand-in GEOmine scripts; both in `run.sh test`) PASS; the 2-series
   DB → exit 6 (no store) / exit 5 (gates); real DB `--check` → 0 GSEs;
   real DB label run with a dummy key (0 work = no API call) → published
   annotations.csv byte-identical to GEOmine's own (md5 f1701f6b…), DB mtime

@@ -38,7 +38,7 @@ fi
 if [ "${1:-}" = test ]; then
   exec "$DOCKER" run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$REPO:/repo:ro" -w /repo "$IMAGE" bash -c \
-    'set -e; bash tests/test_label_gates.sh; Rscript tests/test_publishGEOmetadb.R'
+    'set -e; bash tests/test_label_gates.sh; bash tests/test_label_sh.sh; Rscript tests/test_publishGEOmetadb.R'
 fi
 
 # The web directory must already exist and be writable by this user (= the

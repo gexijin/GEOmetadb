@@ -24,8 +24,17 @@ export SQLITE_TMPDIR="$DATA_DIR/tmp" TMPDIR="$DATA_DIR/tmp"
 
 mkdir -p "$DATA_DIR/tmp" "$DATA_DIR/runs"
 
+# Keep the newest KEEP_RUNS update run dirs (<id>/) and, separately, the newest
+# KEEP_RUNS curation run dirs (<id>-label/), so neither evicts the other's logs.
+prune_runs() {
+  { ls -1d "$DATA_DIR"/runs/*[0-9]/ 2>/dev/null || true; } | sort | head -n -"$KEEP_RUNS" | xargs -r rm -rf
+  { ls -1d "$DATA_DIR"/runs/*-label/ 2>/dev/null || true; } | sort | head -n -"$KEEP_RUNS" | xargs -r rm -rf
+}
+
 if [ "${1:-}" = label ]; then        # curation only: reads the DB, no VACUUM
-  shift; exec Rscript "$REPO/inst/scripts/run_label.R" "$@"
+  shift; status=0
+  Rscript "$REPO/inst/scripts/run_label.R" "$@" || status=$?
+  prune_runs; exit "$status"
 fi
 
 # One run at a time: run_update.R itself holds a lock ($DATA_DIR/.update.lock)
@@ -44,7 +53,6 @@ fi
 status=0
 Rscript "$REPO/inst/scripts/run_update.R" "$@" || status=$?
 
-# Keep the newest KEEP_RUNS run directories (logs, worklists, info.json).
-{ ls -1d "$DATA_DIR"/runs/*/ 2>/dev/null || true; } | sort | head -n -"$KEEP_RUNS" | xargs -r rm -rf
+prune_runs
 rm -f "$DATA_DIR"/tmp/etilqs_* 2>/dev/null || true   # SQLite temp files of a killed VACUUM
 exit "$status"

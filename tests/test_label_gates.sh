@@ -62,6 +62,7 @@ make_db huge    "2099-03-01 00:00:00" $((B_1A + 30000)) "$B_1B"
 make_db drop1b  "2099-04-01 00:00:00" $((B_1A + 6000)) $((B_1B - 2500))
 make_db dry     "2099-05-01 00:00:00" $((B_1A + 3000)) $((B_1B + 600))
 make_db known   "$B_TS"               "$B_1A" "$B_1B"
+make_db same    "2099-06-01 00:00:00" "$B_1A" "$B_1B"
 
 expect 0 "hand-registered snapshot is accepted as already registered" known "$R"
 [ "$(rows "$R")" = 0 ] && ok "...and nothing is written" || bad "registry written for a known snapshot"
@@ -73,6 +74,7 @@ expect 0 "re-running on the same snapshot is a no-op" grow "$R"
 
 expect 3 "same timestamp, different triple (in-place change) is refused" inplace "$R"
 expect 3 "shrinking total is refused" shrink "$R"
+expect 0 "unchanged total under a new timestamp (enrich/repair run) is accepted" same "$T/registry_same.tsv"
 expect 3 "more than LABEL_MAX_NEW new series is refused" huge "$R"
 LABEL_MAX_NEW=50000 expect 0 "...unless LABEL_MAX_NEW is raised" huge "$T/registry_huge.tsv"
 expect 3 "1b dropping by more than LABEL_MAX_DROP is refused" drop1b "$R"

@@ -10,7 +10,10 @@
 # merges into KNOWN_LABEL_PARTITIONS) only when, against the largest snapshot
 # already registered:
 #
-#   - the total grew                     (GEOmetadb updates are additive)
+#   - the total did not shrink           (GEOmetadb updates are additive; it may
+#                                          stay equal: every enrich/repair run and
+#                                          a week with no new series write a new
+#                                          timestamp too)
 #   - it grew by <= LABEL_MAX_NEW        (default 20000; a month is ~3,000)
 #   - neither 1a nor 1b shrank by more than LABEL_MAX_DROP (default 2000;
 #     sample repairs legitimately move series 1b -> 1a: 1,390 on 2026-11-25)
@@ -73,8 +76,8 @@ prev <- KNOWN_LABEL_PARTITIONS[[prev_ts]]
 say("baseline: '%s' %s", prev_ts, fmt(prev))
 added <- got[["total"]] - prev[["total"]]
 fail <- character(0)
-if (added <= 0)
-  fail <- c(fail, sprintf("total did not grow (%+d series)", added))
+if (added < 0)
+  fail <- c(fail, sprintf("total shrank (%+d series)", added))
 if (added > max_new)
   fail <- c(fail, sprintf("%d new series > LABEL_MAX_NEW %d", added, max_new))
 for (v in c("1a", "1b")) {
