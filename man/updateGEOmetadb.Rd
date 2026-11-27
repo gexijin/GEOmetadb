@@ -58,7 +58,7 @@ updateGEOmetadb(target = Inf,
     (an \code{esummary} request for every series); a second run the same day
     is incremental because the fetch cache (\code{enrich_cache.sqlite} next to
     \code{db_out}) is still fresh. A failure is logged and does not affect the
-    loaded series; rerun \code{inst/scripts/run_enrich.R} to resume. Use
+    loaded series; rerun \code{inst/scripts/run_update.R --steps=enrich,finalize} to resume. Use
     \code{FALSE} for quick test runs.}
   \item{repair}{If \code{TRUE} (default), run \code{\link{repairGSE}} after
     enriching: series already in the database with no \code{gse_gsm} rows,

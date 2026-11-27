@@ -11,14 +11,14 @@
 ## (correct query plans after the row counts grew) -- verified: indexed lookups
 ## stay sub-millisecond; scans slow only in proportion to the added rows.
 ##
-## The final SWAP + HOST steps are intentionally NOT automated (they change the
-## public download); this function prints them instead.
+## Publishing (the public download) is a separate step: publishGEOmetadb().
 ##
 ## Args:
 ##   db       working copy to finalize.
 ##   vacuum   run VACUUM (default TRUE).
 ##   analyze  run ANALYZE (default TRUE).
-##   gzip     also write <db>.gz for hosting (default FALSE; slow on big files).
+##   gzip     also write <db>.gz (default FALSE; publishGEOmetadb() compresses
+##            straight into the web directory, so the scheduled job leaves it off).
 ##   cache    enrich_cache.sqlite with GEO's per-series sample counts (from
 ##            enrichGSE); lets the completeness check tell expected sample-less
 ##            series from real gaps and compare link counts with GEO.
@@ -88,19 +88,15 @@ function(db      = file.path("data", "GEOmetadb_update.sqlite"),
     gz_path <- NA_character_
     if (gzip) {
         gz_path <- paste0(db, ".gz")
-        say("gzipping -> %s (streamed; slow on a ~20GB file)...", gz_path)
-        status <- system2("gzip", c("-c", shQuote(db)), stdout = gz_path)
-        if (!identical(status, 0L)) warning("gzip exited with status ", status)
-        else say("wrote %s (%.1f GB)", gz_path, file.info(gz_path)$size / 1e9)
+        say("gzipping -> %s (pigz if available; verified, then renamed into place)...", gz_path)
+        tmp <- .gzip_file(db, gz_path)                 # shared with publishGEOmetadb()
+        file.rename(tmp, gz_path)
+        say("wrote %s (%.1f GB)", gz_path, file.info(gz_path)$size / 1e9)
     }
 
-    if (verbose) {
-        message("\n---- NEXT (manual -- changes the public download) ----")
-        message("1. Back up, then swap the working copy into place:")
-        message("     mv data/GEOmetadb.sqlite data/GEOmetadb.sqlite.bak")
-        message("     mv ", db, " data/GEOmetadb.sqlite")
-        message("2. Host the gzipped file and update the URL in R/getSQLiteFile.R.")
-    }
+    if (verbose)
+        message("\nNEXT: publishGEOmetadb(db, dest_dir = <web directory>) checks this build ",
+                "against the last publish and swaps it in as the download.")
 
     invisible(list(integrity = ic, gse = n_gse, gsm = n_gsm, gpl = n_gpl,
                    size_bytes = size, gzip = gz_path, completeness = comp))

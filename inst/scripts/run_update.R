@@ -1,52 +1,212 @@
 #!/usr/bin/env Rscript
-# run_update.R -- thin CLI wrapper around updateGEOmetadb() for detached runs.
-# All logic lives in the package function (R/updateGEOmetadb.R); this just wires
-# command-line args to it and sources the pipeline files for a non-installed
-# checkout.
+# run_update.R -- THE command that updates GEOmetadb data, wherever it runs:
+# in the Docker container (docker/run.sh, cron), or directly with Rscript.
+# Runs the package code straight from this checkout (sources R/), so a
+# `git pull` is the whole code update.
 #
-#   Rscript inst/scripts/run_update.R [TARGET] [BATCH] [CORES] [SKIP] [SOURCE] [ENRICH] [REPAIR]
-#     TARGET  series to LOAD before stopping   (default Inf = all available)
-#     BATCH   series per DB commit             (default 150)
-#     CORES   parallel FTP fetches             (default 8)
-#     SKIP    newest N held back (FTP frontier)(default 500)
-#     SOURCE  ftp | cgi                        (default ftp)
-#     ENRICH  TRUE | FALSE: run enrichGSE() after loading -- SRA/BioProject,
-#             PubMed IDs refreshed for ALL series, PubMed text (default TRUE)
-#     REPAIR  TRUE | FALSE: run repairGSE() after loading -- completes series
-#             already in the DB that lack (some of) their samples (default TRUE)
+#   Rscript inst/scripts/run_update.R [options]
 #
-# Set SCRATCH_DIR (persistent) and NCBI_API_KEY (from your login shell) first.
-# Launch long runs detached so a foreground tool/SSH timeout can't kill them:
-#   nohup Rscript inst/scripts/run_update.R > "$SCRATCH_DIR/run.log" 2>&1 < /dev/null & disown
-# NB the `< /dev/null` matters -- without it the launcher can hang on the
-# inherited stdin pipe and get SIGTERM'd (taking the run's process group with it).
+#   --steps=LIST   comma list, run in this order (default
+#                  update,enrich,repair,finalize -- plus publish when --dest is set):
+#                    update    discover new GSE, harvest from FTP, load
+#                    enrich    PubMed IDs refresh + bioproject/SRA/PubMed text
+#                    repair    complete series whose samples are missing
+#                    finalize  index, completeness, VACUUM, ANALYZE, integrity_check
+#                    publish   gates vs last publish, then atomic swap into --dest
+#   --db=FILE      working database (default <repo>/data/GEOmetadb_update.sqlite)
+#   --dest=DIR     web directory to publish GEOmetadb.sqlite.gz (+ .md5, info.json) into
+#   --target=N     series to load before stopping (default Inf)
+#   --batch=N --cores=N --skip=N --source=ftp|cgi   harvest knobs (150 / 8 / 0 / ftp)
+#   --worklist=FILE   harvest these accessions instead of discovering
+#   --tolerance=N  publish gate: allowed growth in completeness gaps (default 50)
+#   --keep-previous=N  old downloads kept in DIR/previous (default 1)
+#   --force        publish even if the count/completeness gates fail
+#                  (never if integrity is not ok)
+#
+# Every option can also come from the environment (STEPS, DB, PUBLISH_DIR,
+# TARGET, BATCH, CORES, SKIP, SOURCE, WORKLIST, COMPLETENESS_TOLERANCE,
+# KEEP_PREVIOUS, FORCE, PUBLISH_NAME); a command-line option wins.
+# NCBI_API_KEY / NCBI_EMAIL are read from the environment.
+#
+# Each run gets a directory <db dir>/runs/<YYYYmmdd-HHMMSS>/ (worklists, logs,
+# info.json -- written last; docker/label reads it to know a run finished).
+#
+# Examples:
+#   Rscript inst/scripts/run_update.R                       # update+enrich+repair+finalize
+#   Rscript inst/scripts/run_update.R --steps=enrich,finalize
+#   Rscript inst/scripts/run_update.R --steps=publish --dest=/var/www/geo --force
+#
+# Exit status: 0 ok, 1 error, 3 publish gates failed (nothing published).
 
-# macOS: OBJC_DISABLE_INITIALIZE_FORK_SAFETY must be in the environment BEFORE R
-# initializes objc, or mclapply forks crash. If it is missing, set it and re-exec
-# this script (the child then starts with it already in the environment). Assumes
-# cwd is the repo root, like the source() calls below.
+## ---- locate the checkout ------------------------------------------------------
+script <- normalizePath(sub("^--file=", "",
+                            grep("^--file=", commandArgs(FALSE), value = TRUE)[1]))
+repo <- dirname(dirname(dirname(script)))
+
+## macOS (direct runs only; the container is Linux): mclapply forks crash unless
+## OBJC_DISABLE_INITIALIZE_FORK_SAFETY is set BEFORE R starts -> set it, re-exec.
 if (Sys.info()[["sysname"]] == "Darwin" &&
     Sys.getenv("OBJC_DISABLE_INITIALIZE_FORK_SAFETY") != "YES") {
     Sys.setenv(OBJC_DISABLE_INITIALIZE_FORK_SAFETY = "YES")
-    st <- system2(file.path(R.home("bin"), "Rscript"),
-                  c("inst/scripts/run_update.R", commandArgs(trailingOnly = TRUE)))
-    quit(save = "no", status = st)
+    quit(save = "no", status = system2(file.path(R.home("bin"), "Rscript"),
+                                       c(shQuote(script), shQuote(commandArgs(trailingOnly = TRUE)))))
 }
 
 suppressPackageStartupMessages(library(RSQLite))
 for (f in c("parseGeoSoft.R", "fetchSoft.R", "harvestGSE.R", "harvestGPL.R",
             "loadHarvest.R", "repairGSE.R", "discoverNewGSE.R", "enrichGSE.R",
-            "updateGEOmetadb.R"))
-    source(file.path("R", f))
+            "updateGEOmetadb.R", "finalizeGEOmetadb.R", "publishGEOmetadb.R"))
+    source(file.path(repo, "R", f))
 
-a      <- commandArgs(trailingOnly = TRUE)
-target <- if (length(a) >= 1) as.numeric(a[1]) else Inf      # "Inf" or a number
-batch  <- if (length(a) >= 2) as.integer(a[2]) else 150L
-cores  <- if (length(a) >= 3) as.integer(a[3]) else 8L
-skip   <- if (length(a) >= 4) as.integer(a[4]) else 500L
-source <- if (length(a) >= 5) a[5] else "ftp"
-enrich <- length(a) < 6 || toupper(a[6]) %in% c("TRUE", "T", "1", "YES")
-repair <- length(a) < 7 || toupper(a[7]) %in% c("TRUE", "T", "1", "YES")
+## ---- options: --key=value > environment > default ----------------------------------
+args <- commandArgs(trailingOnly = TRUE)
+usage <- function(msg) { cat("run_update.R:", msg, "\n(see the header of", script, "for options)\n",
+                             file = stderr()); quit(save = "no", status = 1) }
+bad <- args[!grepl("^--[a-z-]+(=.*)?$", args)]
+if (length(bad)) usage(paste("unrecognized argument(s):", paste(bad, collapse = " ")))
+cli <- setNames(sub("^--[a-z-]+=?", "", args), sub("=.*$", "", sub("^--", "", args)))
+known <- c("steps", "db", "dest", "target", "batch", "cores", "skip", "source", "worklist",
+           "tolerance", "keep-previous", "force", "name")
+if (length(setdiff(names(cli), known))) usage(paste("unknown option(s):",
+                                                    paste(setdiff(names(cli), known), collapse = " ")))
+opt <- function(key, envvar, default) {
+    if (key %in% names(cli)) return(cli[[key]])
+    v <- Sys.getenv(envvar, ""); if (nzchar(v)) v else default
+}
+db        <- opt("db", "DB", file.path(repo, "data", "GEOmetadb_update.sqlite"))
+dest      <- opt("dest", "PUBLISH_DIR", "")
+steps     <- strsplit(opt("steps", "STEPS", paste0("update,enrich,repair,finalize",
+                                                   if (nzchar(dest)) ",publish" else "")), ",")[[1]]
+target    <- as.numeric(opt("target", "TARGET", "Inf"))
+batch     <- as.integer(opt("batch", "BATCH", "150"))
+cores     <- as.integer(opt("cores", "CORES", "8"))
+skip      <- as.integer(opt("skip", "SKIP", "0"))
+src       <- opt("source", "SOURCE", "ftp")
+worklist  <- opt("worklist", "WORKLIST", "")
+tolerance <- as.integer(opt("tolerance", "COMPLETENESS_TOLERANCE", "50"))
+keep_prev <- as.integer(opt("keep-previous", "KEEP_PREVIOUS", "1"))
+force     <- "force" %in% names(cli) || toupper(Sys.getenv("FORCE")) %in% c("1", "TRUE", "YES")
+pub_name  <- opt("name", "PUBLISH_NAME", "GEOmetadb.sqlite.gz")
+api_key   <- Sys.getenv("NCBI_API_KEY")
 
-updateGEOmetadb(target = target, batch = batch, cores = cores,
-                skip = skip, source = source, enrich = enrich, repair = repair)
+all_steps <- c("update", "enrich", "repair", "finalize", "publish")
+steps <- intersect(all_steps, trimws(steps))           # canonical order
+if (!length(steps)) usage("no valid --steps")
+if ("publish" %in% steps && !nzchar(dest)) usage("publish needs --dest=DIR (or PUBLISH_DIR)")
+if ("publish" %in% steps && !dir.exists(dest)) usage(paste("--dest does not exist:", dest))
+cache   <- file.path(dirname(db), "enrich_cache.sqlite")
+run_id  <- format(Sys.time(), "%Y%m%d-%H%M%S")
+run_dir <- file.path(dirname(db), "runs", run_id)
+dir.create(run_dir, recursive = TRUE, showWarnings = FALSE)
+Sys.setenv(SCRATCH_DIR = run_dir)
+version <- tryCatch(read.dcf(file.path(repo, "DESCRIPTION"), "Version")[1, 1],
+                    error = function(e) NA_character_)
+
+## ---- logging that never leaks the NCBI key ----------------------------------------
+redact <- function(x) {
+    x <- gsub("api_key=[^&'\" \t\r\n]+", "api_key=REDACTED", x)
+    if (nchar(api_key) >= 8) x <- gsub(api_key, "REDACTED", x, fixed = TRUE)
+    x
+}
+say <- function(...) cat(sprintf("[%s] %s\n", format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+                                 redact(sprintf(...))))
+warns <- character(0)
+quiet_warnings <- function(expr) withCallingHandlers(expr, warning = function(w) {
+    warns <<- c(warns, redact(conditionMessage(w))); say("WARNING: %s", conditionMessage(w))
+    invokeRestart("muffleWarning")
+})
+
+## info.json is written LAST, on every exit path (docker/label treats a run as
+## finished when its newest info.json is not older than the DB).
+t0 <- Sys.time(); info <- list()
+finish <- function(status, code) {
+    info <- c(list(status = status, run_id = run_id, steps = steps,
+                   started = format(t0, "%Y-%m-%dT%H:%M:%S%z"),
+                   finished = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
+                   minutes = round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1),
+                   package_version = version), info,
+              list(warnings = unique(warns)))
+    jsonlite::write_json(info, file.path(run_dir, "info.json"), auto_unbox = TRUE,
+                         pretty = TRUE, null = "null", digits = NA)
+    say("run %s: %s (%.0f min)", run_id, status, info$minutes)
+    quit(save = "no", status = code)
+}
+step <- function(what, expr) tryCatch(quiet_warnings(expr), error = function(e) {
+    say("ERROR in %s: %s", what, conditionMessage(e)); finish(paste("error in", what), 1L) })
+
+counts <- function() {
+    con <- dbConnect(SQLite(), db); on.exit(dbDisconnect(con))
+    vapply(c("gse", "gsm", "gpl"), function(t)
+        dbGetQuery(con, sprintf("SELECT COUNT(*) n FROM %s", t))$n, numeric(1))
+}
+
+## ---- pre-clean: fold any WAL a killed run left behind back into the file -------
+if (!file.exists(db) && !("update" %in% steps))
+    usage(paste("database not found:", db))
+for (f in c(db, cache)) if (file.exists(f)) {
+    con <- dbConnect(SQLite(), f)
+    dbExecute(con, "PRAGMA wal_checkpoint(TRUNCATE)")
+    dbGetQuery(con, "PRAGMA journal_mode=DELETE")
+    dbDisconnect(con)
+}
+before <- if (file.exists(db)) counts() else c(gse = 0, gsm = 0, gpl = 0)
+say("run %s: steps=%s db=%s | gse=%d gsm=%d gpl=%d", run_id, paste(steps, collapse = ","),
+    db, before[["gse"]], before[["gsm"]], before[["gpl"]])
+
+## ---- update (+ enrich/repair, which updateGEOmetadb runs after loading) --------------
+if ("update" %in% steps) {
+    res <- step("update", updateGEOmetadb(
+        target = target, db_out = db, db_src = file.path(dirname(db), "GEOmetadb.sqlite"),
+        batch = batch, cores = cores, skip = skip, source = src,
+        discover = !nzchar(worklist), worklist = if (nzchar(worklist)) worklist,
+        scratch = run_dir, api_key = api_key,
+        enrich = "enrich" %in% steps, repair = "repair" %in% steps, verbose = TRUE))
+    if ("enrich" %in% steps && is.null(res$enrich))
+        warns <- c(warns, "enrich failed (data keep the previous enrichment)")
+    if ("repair" %in% steps && is.null(res$repair))
+        warns <- c(warns, "repair failed")
+} else {
+    if ("enrich" %in% steps)
+        step("enrich", enrichGSE(db, cache = cache, log_dir = run_dir,
+                                 refresh_pubmed_id = TRUE, api_key = api_key))
+    if ("repair" %in% steps)
+        step("repair", repairGSE(db, cache = cache, batch = batch, cores = cores,
+                                 source = src, api_key = api_key,
+                                 log_file = file.path(run_dir, "update_progress.log")))
+}
+after <- counts()
+info$counts <- as.list(after)
+info$added  <- as.list(after - before)
+
+## ---- finalize ---------------------------------------------------------------------
+fin <- NULL
+if ("finalize" %in% steps) {
+    say("finalizing (index, completeness, VACUUM, ANALYZE, integrity_check)...")
+    fin <- step("finalize", finalizeGEOmetadb(db, gzip = FALSE, cache = cache, verbose = FALSE))
+    for (k in names(fin$completeness)) say("  completeness %-40s %s", k, fin$completeness[[k]])
+    info$integrity    <- fin$integrity
+    info$db_bytes     <- fin$size_bytes
+    info$completeness <- as.list(fin$completeness)
+    if (!identical(fin$integrity, "ok")) {
+        say("integrity_check: %s", fin$integrity); finish("integrity check failed", 1L)
+    }
+}
+say("summary: +%d series, +%d samples, +%d platforms -> gse=%d gsm=%d gpl=%d",
+    info$added$gse, info$added$gsm, info$added$gpl, after[["gse"]], after[["gsm"]], after[["gpl"]])
+
+## ---- publish ----------------------------------------------------------------------
+if ("publish" %in% steps) {
+    pub <- step("publish", publishGEOmetadb(
+        db, dest_dir = dest, name = pub_name, integrity = fin$integrity,
+        tolerance = tolerance, force = force, keep_previous = keep_prev, cores = cores,
+        extra = list(run_id = run_id, package_version = version)))
+    info$publish <- list(status = pub$status, failures = pub$failures, file = pub$file)
+    if (is.null(info$integrity) && !is.null(pub$info)) info$integrity <- pub$info$integrity
+    if (pub$status != "published") {
+        say("PUBLISH GATES FAILED -- nothing published:")
+        for (f in pub$failures) say("  - %s", f)
+        say("check runs/%s, then rerun with --steps=publish --force to publish anyway", run_id)
+        finish("gates_failed", 3L)
+    }
+}
+finish("ok", 0L)

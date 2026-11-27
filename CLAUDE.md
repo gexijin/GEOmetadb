@@ -41,30 +41,43 @@ functions are additive.
     check (`.completeness_counts`) → `metaInfo` "completeness: ..." rows +
     warning if any real gap remains.
   - `finalizeGEOmetadb.R` — exported `finalizeGEOmetadb()`: VACUUM → ANALYZE →
-    integrity_check (+ optional gzip), prints the manual swap/host steps
+    integrity_check (+ optional gzip via the shared `.gzip_file`)
+  - `publishGEOmetadb.R` — exported `publishGEOmetadb(db, dest_dir)`: gates vs
+    `<db dir>/state/last_published.json` (integrity ok [never overridable],
+    gse/gsm/gpl not shrunk, completeness gaps from finalize's metaInfo rows ≤
+    last + `tolerance`; `force=TRUE` overrides the latter two) → pigz/gzip into
+    `dest_dir` under a temp name → verify → hard-link old to `previous/` →
+    atomic rename; `.md5` + `GEOmetadb.info.json`. Only reads the DB.
   - (pre-existing: `geoConvert.R`, `columnDescriptions.R`, `getSQLiteFile.R`, `getBiocPlatformMap.R`)
-- `inst/scripts/run_enrich.R` — thin CLI wrapper around `enrichGSE()`.
-- `inst/scripts/run_update.R` — thin CLI wrapper around `updateGEOmetadb()` for
-  detached runs (sets the macOS fork-safety env via re-exec; see Pipeline §4).
+- `inst/scripts/run_update.R` — **THE one update command** (no other run
+  scripts exist; `run_enrich.R`, `docker/update.R`, `docker/publish.sh` were
+  removed 2026-11-27 as duplicates). Sources `R/` from the checkout (no
+  install), `--steps=update,enrich,repair,finalize[,publish]` (publish added by
+  default when `--dest`/`PUBLISH_DIR` is set), `--db --dest --target --batch
+  --cores --skip(0) --source --worklist --tolerance --keep-previous --force`;
+  every option also from env (STEPS, DB, PUBLISH_DIR, ...). Per run
+  `<db dir>/runs/<YYYYmmdd-HHMMSS>/` = scratch + `info.json` written LAST on
+  every exit (docker/label uses it). Redacts the API key from all output.
+  Exit 0 ok / 1 error / 3 publish gates failed. macOS re-exec for fork safety.
   (The old `run_update_stream.R` crew orchestrator was **removed** 2026-07-19 —
   its bulk/CGI capability is folded into `updateGEOmetadb(source=)`; git history
   keeps it if the streaming straggler-immunity is ever wanted again.)
-- `docker/` — **server deployment** (weekly host-cron job; excluded from the
-  package build): `Dockerfile` (rocker/r-ver 4.6.1 + package from source,
-  build from repo root with `-f docker/Dockerfile`), `entrypoint.sh` (flock →
-  disk check → `update.R` → `publish.sh`), `update.R` (pre-clean WAL →
-  `updateGEOmetadb(skip=0)` → `finalizeGEOmetadb(gzip=FALSE)` → gates: integrity
-  ok, gse/gsm/gpl not shrunk vs `state/last_published.json`, completeness gaps
-  ≤ last + `COMPLETENESS_TOLERANCE`), `publish.sh` (pigz → temp in web dir →
-  hard-link old to `previous/` → atomic `mv`; `.md5` + `GEOmetadb.info.json`),
-  host-side `run.sh` (cron entry; `docker run --rm --user <data owner>`, mounts
-  `/data` `/www`; prints only on failure so cron MAILTO = alerts),
-  `geometadb.env.example`, `crontab.example`, `README.md` (setup steps).
-  Exit codes 0 ok / 1 error / 3 gates failed / 4 low disk / 75 locked.
-  Server DB is named `GEOmetadb.sqlite` in `/data` (bootstrap = rsync of
-  `GEOmetadb_update.sqlite` + `enrich_cache.sqlite`). Tested 2026-11-26 on a
-  schema-only DB (publish, lock, gate fail, `publish <id> force`, rotation);
-  arm64 + amd64 images build.
+- `docker/` — runs the same command in a container (Linux server via weekly
+  host cron; also works on the Mac with Docker Desktop). `Dockerfile` = R +
+  deps ONLY (build context `docker/`, `docker/run.sh build`); the checkout is
+  mounted read-only at `/repo`, so `git pull` is the code update. `run.sh`
+  (host: env from `docker/geometadb.env` [gitignored], `HOST_DATA_DIR`
+  default `<checkout>/data` → `/data`, optional `HOST_WWW_DIR` → `/www` =
+  publish target; container `geometadb-update-<pid>`, `--user` = data owner;
+  passes args through; prints only on failure for cron MAILTO),
+  `entrypoint.sh` (flock `/data/.lock` → disk check → `run_update.R "$@"`
+  → prune runs). Exit 4 low disk / 75 locked. Working DB is
+  `GEOmetadb_update.sqlite` everywhere (`GEOmetadb.sqlite` = the read-only
+  2024 source on the dev Mac). `README.md` is the runbook. Tested 2026-11-27:
+  direct Rscript + Docker runs, lock, gate fail → `--steps=publish --force`,
+  `previous/` rotation, `--steps=enrich,finalize`.
+- `docker/label/` — separate monthly GEOmine labelling job (another session's
+  work); reads `data/GEOmetadb_update.sqlite` + newest `data/runs/*/info.json`.
 - `tests/` — dev/integration tests (excluded from the build via `.Rbuildignore`)
 - `data/` — local working DBs, **gitignored** (too large to commit):
   - `GEOmetadb.sqlite` — the 18 GB 2024-03-06 source snapshot (never written to)
@@ -89,7 +102,7 @@ functions are additive.
    already present are skipped (so the DB itself is the resume state). Continues
    the integer `ID` serials; builds all six `geoConvert` edge types.
 4. **Orchestrate** — `updateGEOmetadb(target=Inf, batch=150, cores=8, skip=500,
-   source="ftp")`: copies the DB (never the source), refreshes the worklist
+   source="ftp")` (the run command uses skip=0): copies the DB (never the source), refreshes the worklist
    (`discover=TRUE`), harvests newest-available-first in parallel `mclapply`
    batches, loads each batch via the idempotent `loadHarvest`, stops at `target`.
    The `mclapply` **barrier** means a batch waits on its slowest member (one big
@@ -97,11 +110,10 @@ functions are additive.
    this cost little once the data-table bloat is filtered, and the batch path's
    **bulk commits avoid the Spotlight storm** that crippled the old streaming
    writer (see Data-source facts). `source="cgi"` switches to a gentle serial
-   backup pass (with GPL backfill). `inst/scripts/run_update.R` is a thin CLI
-   wrapper for detached runs.
+   backup pass (with GPL backfill). Run via `inst/scripts/run_update.R`.
 5. **Enrich** — `enrichGSE(db)`, called by `updateGEOmetadb()` at the end of
    every run (`enrich=TRUE`, even with 0 new series; wrapped so a failure never
-   affects the harvest — rerun `run_enrich.R` to resume). ~75 min from an
+   affects the harvest — rerun `run_update.R --steps=enrich,finalize` to resume). ~75 min from an
    empty cache, ~40 min after; a same-day rerun (frontier sweep) is minutes
    since the esummary cache is fresh for 1 day. First it MERGES each series'
    esummary PubMed list into `gse.pubmed_id` (`refresh_pubmed_id=TRUE`:
@@ -121,7 +133,7 @@ functions are additive.
    blank line in `pubmed_id` order, MeSH union by `ui`. Multiple SRA studies
    join with `";\t"`. Writes dated counts to `metaInfo` and descriptions to
    `geodb_column_desc`. Logs `pubmed_not_found.txt` and
-   `pubmed_id_discrepancies.tsv` to `log_dir` (`$SCRATCH_DIR` in the wrapper).
+   `pubmed_id_discrepancies.tsv` to `log_dir` (the run dir `data/runs/<id>/`).
    Gotcha: `gse.pubmed_id` is declared INTEGER but holds text like
    `"123;\t456"` — read it with `CAST(pubmed_id AS TEXT)` or RSQLite's type
    inference silently drops the second ID.
@@ -430,27 +442,20 @@ Rscript -e 'library(RSQLite);
 #  NCBI about the 2 series; then also source R/enrichGSE.R above.)
 ```
 
-## How to run an update (the whole thing is one function now)
+## How to run an update (one command; runbook = `docker/README.md`)
 ```sh
-export SCRATCH_DIR=/some/persistent/dir          # persists worklist/checkpoint/log
-export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')   # from LOGIN shell; speeds discovery
-# macOS one-time: keep Spotlight off the 20GB DB (else re-index storm; see facts)
-touch data/.metadata_never_index
-
-# Full update, detached (idempotent; the DB is the resume state). The wrapper
-# sets OBJC_DISABLE_INITIALIZE_FORK_SAFETY via re-exec, so no manual export needed.
-# `< /dev/null` matters — without it the launcher hangs on stdin and gets SIGTERM'd.
-nohup Rscript inst/scripts/run_update.R Inf 150 8 500 \
-      > "$SCRATCH_DIR/run.log" 2>&1 < /dev/null & disown
-#   Args: TARGET BATCH CORES SKIP [SOURCE] [ENRICH=TRUE].  Enrich (SRA/BioProject,
-#   PubMed IDs refreshed for ALL series, PubMed text) runs at the end. Watch: tail -f $SCRATCH_DIR/update_progress.log
-# Final frontier sweep once GEO mirrors the newest series (grabs the held-back N):
-nohup Rscript inst/scripts/run_update.R Inf 100 8 0 > "$SCRATCH_DIR/frontier.log" 2>&1 < /dev/null & disown
-# Backup pass over anything FTP couldn't serve (gentle, serial, GPL backfill):
-#   updateGEOmetadb(worklist="$SCRATCH_DIR/failed.txt", source="cgi", cores=1, discover=FALSE)
+docker/run.sh                                   # weekly job: update,enrich,repair,finalize(,publish)
+docker/run.sh --steps=enrich,finalize           # any subset; any run_update.R option
+docker/run.sh --steps=publish --force           # after checking a gate refusal
+# without Docker (macOS: the script re-execs with the fork-safety env itself):
+export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')
+nohup Rscript inst/scripts/run_update.R > data/logs/manual.log 2>&1 < /dev/null & disown
+#   (`< /dev/null` matters: else the launcher hangs on stdin and gets SIGTERM'd)
+# CGI backup pass for FTP failures:
+#   run_update.R --steps=update --source=cgi --cores=1 --worklist=data/runs/<id>/failed.txt
 ```
-Or from an R session (macOS: start R with the env var set):
-`library(GEOmetadb); updateGEOmetadb(target=Inf)`.
+Watch: `tail -f data/runs/<id>/update_progress.log` (or `data/logs/cron.log`).
+macOS direct runs: keep Spotlight off the DB (`touch data/.metadata_never_index`).
 
 Resumption is safe with no checkpoint file — `loadHarvest` skips series already
 in the DB, and `harvested_done.txt` records loaded accessions. Never run two
@@ -459,12 +464,12 @@ uncleanly, `PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;` clears
 any -wal/-shm.
 
 ## Finalize (once the delta is complete)
-1. `finalizeGEOmetadb()` — `VACUUM; ANALYZE; integrity_check` (add `gzip=TRUE`
-   for the hostable `.gz`). Verified 2026-07-19: indexed lookups stay sub-ms;
-   scans slow only in proportion to added rows.
-2. Swap `GEOmetadb_update.sqlite` → `GEOmetadb.sqlite`; update the download URL
-   in `R/getSQLiteFile.R`; host the gzipped file. (Kept manual — changes the
-   public download.)
+1. `finalizeGEOmetadb()` — `VACUUM; ANALYZE; integrity_check`. Verified
+   2026-07-19: indexed lookups stay sub-ms; scans slow only in proportion to
+   added rows.
+2. `publishGEOmetadb(dest_dir=<web dir>)` (the run command's `publish` step)
+   gates + atomically swaps in `GEOmetadb.sqlite.gz`. Still manual, once:
+   point the URL in `R/getSQLiteFile.R` at the server.
 3. `gds`/`gds_subset`/`sMatrix` intentionally left empty (GEO stopped curating
    GDS; they were already empty in the 2024 snapshot).
 

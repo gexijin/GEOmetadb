@@ -42,7 +42,12 @@ Two exported functions do the whole job:
   from NCBI for every series, and add the linked papers' title, abstract and
   MeSH terms to the `gse` table. Also callable on its own.
 * `finalizeGEOmetadb()` -- optimize the finished database (`VACUUM`, `ANALYZE`,
-  integrity check) and, optionally, gzip it for hosting.
+  integrity check, completeness counts).
+* `publishGEOmetadb()` -- check the finalized database against the last publish
+  and swap it in as the public download (atomic rename, `.md5`, info file).
+
+All of this is one command, `inst/scripts/run_update.R`, which the scheduled
+Docker job (`docker/run.sh`, see `docker/README.md`) runs weekly.
 
 The design is **additive, resumable, and idempotent**: the source database is
 never modified, series already present are skipped, and the database itself is
@@ -102,8 +107,8 @@ export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES
 
   If it is missing on macOS, `updateGEOmetadb()` detects this and falls back to
   serial harvesting (correct, just slower) rather than crashing. The
-  `inst/scripts/run_update.R` wrapper sets it and re-execs automatically, so
-  detached shell runs are unaffected.
+  `inst/scripts/run_update.R` command sets it and re-execs automatically, and
+  the Docker job runs on Linux, where the issue does not exist.
 
 * **Spotlight (macOS).** The working database is large (tens of GB) and is
   rewritten on every commit. If it lives under a Spotlight-indexed directory, the
@@ -125,21 +130,21 @@ library(GEOmetadb)
 updateGEOmetadb(target = Inf)
 ```
 
-A full refresh fetches tens of thousands of series and takes hours, so in
-practice it is launched **detached** from the shell via the wrapper script,
-which also handles the macOS fork-safety environment:
+In practice an update is run with the repository's one update command, either
+in the Docker container (the scheduled weekly job; see `docker/README.md`):
 
 ```sh
-export SCRATCH_DIR=/some/persistent/dir        # holds the worklist, checkpoint, log
-export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')
+docker/run.sh                              # update, enrich, repair, finalize (+ publish)
+docker/run.sh --steps=enrich,finalize      # any subset of the steps
+```
 
-# Args: TARGET BATCH CORES SKIP [SOURCE] [ENRICH].  `< /dev/null` keeps the launcher from
-# hanging on stdin (which would let a timeout kill the run's process group).
-nohup Rscript inst/scripts/run_update.R Inf 150 8 500 \
-      > "$SCRATCH_DIR/run.log" 2>&1 < /dev/null & disown
+or directly with `Rscript` from the checkout (it sources `R/`, so no install is
+needed, and handles the macOS fork-safety environment):
 
-# watch progress
-tail -f "$SCRATCH_DIR/update_progress.log"
+```sh
+export NCBI_API_KEY=...
+Rscript inst/scripts/run_update.R --steps=update,enrich,repair,finalize
+# each run logs to data/runs/<YYYYmmdd-HHMMSS>/ (update_progress.log, info.json)
 ```
 
 Useful arguments to `updateGEOmetadb()`:
@@ -148,7 +153,8 @@ Useful arguments to `updateGEOmetadb()`:
 * `cores` -- number of parallel FTP fetches (default 8).
 * `batch` -- series per database commit (default 150).
 * `skip` -- hold back the newest N accessions, which may not be on the FTP
-  mirror yet (default 500). See the frontier note below.
+  mirror yet (default 500; the command uses 0, as a weekly job simply picks up
+  next week what is not mirrored yet). See the frontier note below.
 * `enrich` -- run `enrichGSE()` after loading (default `TRUE`; about 40
   minutes on a full database). Pass `FALSE` for quick test runs.
 * `repair` -- run `repairGSE()` after enriching (default `TRUE`; a few
@@ -178,20 +184,17 @@ Both are handled:
   mirrored them, a final **frontier sweep** with `skip = 0` picks them up:
 
 ```sh
-nohup Rscript inst/scripts/run_update.R Inf 100 8 0 \
-      > "$SCRATCH_DIR/frontier.log" 2>&1 < /dev/null & disown
+Rscript inst/scripts/run_update.R --steps=update --skip=0
 ```
 
 * Anything the FTP pass could not serve is recorded to `failed.txt` in the
-  scratch directory. A gentle **CGI backup pass** reads the live GEO database
-  directly (serially, so as not to overload the throttled service) and backfills
-  any platforms those records reference:
+  run directory (`data/runs/<run id>/`). A gentle **CGI backup pass** reads the
+  live GEO database directly (serially, so as not to overload the throttled
+  service) and backfills any platforms those records reference:
 
-```{r cgi-backup}
-updateGEOmetadb(worklist = file.path(Sys.getenv("SCRATCH_DIR"), "failed.txt"),
-                source   = "cgi",
-                cores    = 1,
-                discover = FALSE)
+```sh
+Rscript inst/scripts/run_update.R --steps=update --source=cgi --cores=1 \
+        --worklist=data/runs/<run id>/failed.txt
 ```
 
 # Enriching with BioProject, SRA and PubMed
@@ -240,14 +243,19 @@ proportion to the added rows.
 
 # Publishing the new database
 
-The final swap and hosting are intentionally **not** automated, because they
-change the public download served by `getSQLiteFile()`. `finalizeGEOmetadb()`
-prints these steps:
+`publishGEOmetadb()` publishes the finalized database into a web directory. It
+first checks it against the last publish (integrity ok, no table shrank,
+completeness gaps did not grow beyond a tolerance) and refuses otherwise; then
+it compresses into the directory under a temporary name and renames it over
+`GEOmetadb.sqlite.gz`, so a download in progress never sees a partial file:
 
-1. Back up the old database, then move the working copy into place as
-   `data/GEOmetadb.sqlite`.
-2. Host the gzipped file and update the download URL in `getSQLiteFile()`
-   (`R/getSQLiteFile.R`).
+```{r publish}
+publishGEOmetadb(dest_dir = "/var/www/html/geo")
+```
+
+The run command does this as its last step when given `--dest` (the Docker job:
+when `HOST_WWW_DIR` is set). Pointing `getSQLiteFile()` at the new location is a
+one-time change to `R/getSQLiteFile.R`.
 
 # Verifying an update
 

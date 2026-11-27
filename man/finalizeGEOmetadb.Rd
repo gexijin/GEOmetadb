@@ -10,7 +10,7 @@
   to reclaim free pages and defragment tables and indexes), runs \code{ANALYZE}
   (refreshes query-planner statistics so plans stay correct after the row counts
   grew), and runs an integrity check, then reports table counts and file size.
-  It can optionally gzip the file for hosting.
+  It can optionally gzip the file; \code{\link{publishGEOmetadb}} publishes it.
 
   Before \code{VACUUM} it also checks completeness: it counts series whose
   sample links disagree with GEO (no links, links to absent samples, fewer or
@@ -33,18 +33,19 @@ finalizeGEOmetadb(db = file.path("data", "GEOmetadb_update.sqlite"),
     I/O-heavy (a few minutes on a ~20GB database).}
   \item{analyze}{If \code{TRUE}, run \code{ANALYZE} to refresh
     \code{sqlite_stat1} statistics. Cheap.}
-  \item{gzip}{If \code{TRUE}, also write \code{<db>.gz} (streamed via the system
-    \code{gzip}) for hosting. Slow on a large file.}
+  \item{gzip}{If \code{TRUE}, also write \code{<db>.gz} (with \code{pigz} when
+    installed, else \code{gzip}; verified, then renamed into place).
+    \code{\link{publishGEOmetadb}} compresses straight into the web directory
+    instead.}
   \item{cache}{The \code{\link{enrichGSE}} cache holding GEO's sample count per
     series. Without it, series GEO lists with no samples cannot be told apart
     from real gaps, and link counts are not compared with GEO.}
   \item{verbose}{If \code{TRUE}, print progress, the integrity-check result,
-    counts, size, and the manual swap/host steps.}
+    counts and size.}
 }
 \details{
-  The final swap into place and hosting are intentionally not automated, because
-  they change the public download served by \code{\link{getSQLiteFile}}; the
-  function prints those steps instead. Indexed lookups remain sub-millisecond
+  Publishing is a separate step, \code{\link{publishGEOmetadb}}, which checks
+  the result against the last publish first. Indexed lookups remain sub-millisecond
   after finalizing; only full-table scans take longer, in proportion to the added
   rows.
 }
@@ -56,6 +57,7 @@ finalizeGEOmetadb(db = file.path("data", "GEOmetadb_update.sqlite"),
 }
 \author{Jack Zhu and Sean Davis}
 \seealso{\code{\link{updateGEOmetadb}}, \code{\link{repairGSE}},
+  \code{\link{publishGEOmetadb}},
   \code{\link{getSQLiteFile}}}
 \examples{
 \dontrun{

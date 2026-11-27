@@ -32,3 +32,6 @@ vignettes/GEOmetadb_demo.sqlite*
 # Claude Code local settings
 memory/
 /data
+
+# Docker job settings (holds the NCBI API key)
+docker/geometadb.env

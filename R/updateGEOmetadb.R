@@ -38,7 +38,7 @@
 ##             on a full DB (esummary for every series); incremental after that
 ##             for the same day, since its cache is kept in dirname(db_out).
 ##             A failure is logged, never undoes the harvest; rerun
-##             inst/scripts/run_enrich.R to resume.
+##             inst/scripts/run_update.R --steps=enrich to resume.
 ##   repair    run repairGSE() after enrich (default TRUE): re-harvests series
 ##             already in the DB whose sample links disagree with GEO -- none
 ##             at all, links to absent gsm rows, or a link count different from
@@ -201,13 +201,13 @@ function(target   = Inf,
         en <- tryCatch(enrichGSE(db_out, log_dir = scratch, refresh_pubmed_id = TRUE,
                                  api_key = api_key, verbose = verbose),
                        error = function(e) {
-                           logmsg("ENRICH FAILED: %s -- harvest is unaffected; rerun inst/scripts/run_enrich.R to resume",
+                           logmsg("ENRICH FAILED: %s -- harvest is unaffected; rerun inst/scripts/run_update.R --steps=enrich to resume",
                                   conditionMessage(e)); NULL })
         if (!is.null(en))
             logmsg("enrich done: %d series gained PubMed IDs, %d gse rows changed%s",
                    en$pubmed_id_refreshed, en$changed,
                    if (en$sra_failed || en$pubmed_failed)
-                       sprintf(" (%d series / %d PMIDs uncached -- withdrawn series never resolve; rerun run_enrich.R for the rest)",
+                       sprintf(" (%d series / %d PMIDs uncached -- withdrawn series never resolve; rerun run_update.R --steps=enrich for the rest)",
                                en$sra_failed, en$pubmed_failed) else "")
     }
 
