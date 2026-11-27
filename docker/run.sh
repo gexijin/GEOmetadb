@@ -30,6 +30,14 @@ if ! "$DOCKER" image inspect "$IMAGE" >/dev/null 2>&1; then
   "$DOCKER" build -q -t "$IMAGE" "$HERE" >&2 || { echo "docker build failed" >&2; exit 1; }
 fi
 
+# The web directory must already exist and be writable by this user (= the
+# data-dir owner the container runs as). Checked now, not after a 2-hour run --
+# and Docker would otherwise create a missing mount source owned by root.
+if [ -n "${HOST_WWW_DIR:-}" ] && { [ ! -d "$HOST_WWW_DIR" ] || [ ! -w "$HOST_WWW_DIR" ]; }; then
+  echo "run.sh: HOST_WWW_DIR=$HOST_WWW_DIR must exist and be writable by $(id -un)" >&2
+  exit 1
+fi
+
 mkdir -p "$HOST_DATA_DIR/logs"
 LOG="$HOST_DATA_DIR/logs/cron.log"
 # Run as the owner of the data directory so every file it writes stays theirs.

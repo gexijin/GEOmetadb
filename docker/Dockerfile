@@ -13,7 +13,7 @@ FROM rocker/r-ver:${R_VERSION}
 # System libraries for the R packages (curl, xml2) + job tooling:
 #   pigz    parallel gzip for the ~27 GB database (output is plain .gz)
 #   sqlite3 CLI for debugging inside the container
-#   util-linux provides flock
+#   util-linux (flock, misc tools)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         libcurl4-openssl-dev libxml2-dev libssl-dev zlib1g-dev \

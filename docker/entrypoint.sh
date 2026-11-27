@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # entrypoint.sh -- runs INSIDE the geometadb-update container (started by
-# docker/run.sh). Takes the lock, checks free disk, then hands everything to
-# the one update command, inst/scripts/run_update.R, from the mounted repo.
+# docker/run.sh). Checks free disk, then hands everything to the one update
+# command, inst/scripts/run_update.R, from the mounted repo (which takes the lock).
 #
 #   (no args)            update -> enrich -> repair -> finalize -> publish
 #   --steps=... --force  any run_update.R options, passed through
 #   bash                 debugging shell
 #
-# Exit status: run_update.R's (0 ok, 1 error, 3 publish gates failed), or
-#              4 not enough free disk, 75 another run holds the lock.
+# Exit status: run_update.R's (0 ok, 1 error, 3 publish gates failed,
+#              75 another run holds the lock), or 4 not enough free disk.
 set -euo pipefail
 
 DATA_DIR=${DATA_DIR:-/data}
@@ -21,12 +21,8 @@ case "${1:-}" in bash|sh) exec "$@" ;; esac
 
 mkdir -p "$DATA_DIR/tmp" "$DATA_DIR/runs"
 
-# One writer at a time: a second run (cron overlap, manual run) exits at once.
-exec 9>"$DATA_DIR/.lock"
-if ! flock -n 9; then
-  echo "[$(date '+%F %T')] another GEOmetadb run holds $DATA_DIR/.lock -- exiting" >&2
-  exit 75
-fi
+# One run at a time: run_update.R itself holds a lock ($DATA_DIR/.update.lock)
+# and exits 75 if another run (cron overlap, manual run) has it.
 
 # VACUUM writes a full temporary copy of the DB; the .gz is ~7% of it.
 # Require DB size * 1.15 + 2 GB free on /data.

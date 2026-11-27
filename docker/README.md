@@ -40,6 +40,7 @@ HOST_DATA_DIR/  (default <checkout>/data, mounted at /data)
   runs/<YYYYmmdd-HHMMSS>/           per run: update_progress.log, worklists, failed.txt,
                                     info.json (written last; docker/label reads it)
   state/last_published.json         baseline for the next publish's gates
+  .update.lock                      held by the running update (one run at a time)
   logs/cron.log                     everything, appended
   tmp/                              SQLite temp space (VACUUM needs ~DB size)
 HOST_WWW_DIR/  (optional, mounted at /www)
@@ -49,10 +50,16 @@ HOST_WWW_DIR/  (optional, mounted at /www)
 ## Requirements
 
 - **Docker.** On Linux, the user that runs cron must be in the `docker`
-  group. Docker Desktop on a Mac works too: the image is Linux, so the macOS
-  fork-safety and Spotlight issues don't apply.
+  group. Docker Desktop on a Mac works too. The image is Linux, so the macOS
+  fork-safety issue doesn't apply. Spotlight still does, because the database
+  file lives on the Mac's disk: keep `.metadata_never_index` in the data
+  directory (`data/` has one).
 - **Disk:** about 60 GB free for `HOST_DATA_DIR` (27 GB DB, a 27 GB VACUUM
-  temp copy, plus slack) and about 4 GB in `HOST_WWW_DIR`.
+  temp copy, plus slack) and about 6 GB in `HOST_WWW_DIR`. During a publish the
+  current, previous and new `.gz` (about 1.7 GB each) coexist.
+- **Web directory** (`HOST_WWW_DIR`): it must already exist and be writable
+  by the owner of `HOST_DATA_DIR`, because the container runs as that user.
+  `run.sh` checks this before starting.
 - **RAM:** 4 GB is enough; 8+ GB is comfortable with `CORES=8`.
 - **Outbound network:** HTTPS to `eutils.ncbi.nlm.nih.gov` and
   `ftp.ncbi.nlm.nih.gov`.
@@ -69,6 +76,7 @@ cd /srv/geometadb/GEOmetadb
 # 2. settings
 cp docker/geometadb.env.example docker/geometadb.env && chmod 600 docker/geometadb.env
 $EDITOR docker/geometadb.env    # NCBI_API_KEY, HOST_WWW_DIR, TZ, CORES; HOST_DATA_DIR if not ./data
+mkdir -p /var/www/html/geo      # = HOST_WWW_DIR, writable by you (sudo chown $USER if needed)
 
 # 3. image (R + dependencies; ~3 min)
 docker/run.sh build
@@ -79,7 +87,8 @@ docker/run.sh build
 #            server:/srv/geometadb/GEOmetadb/data/
 #    Make sure no process has the files open while copying.
 
-# 5. first run by hand (~1.5-2 h; prints nothing on success)
+# 5. first run by hand (~1.5-2 h; prints nothing on success). The first publish
+#    has no baseline: its completeness gaps become the baseline for later ones.
 docker/run.sh; echo "exit $?"
 tail -f data/logs/cron.log          # in another terminal
 cat "$HOST_WWW_DIR/GEOmetadb.info.json"
@@ -117,7 +126,7 @@ options.
 | 1 | error (NCBI down, R error, integrity check failed) | read the end of `logs/cron.log` or `runs/<id>/`. A rerun resumes safely, because the DB itself is the resume state. |
 | 3 | publish gates failed; old download still live | read the `GATE:` lines. If the change is expected, run `docker/run.sh --steps=publish --force`. That never overrides a failed integrity check. |
 | 4 | not enough free disk for VACUUM | free space on `HOST_DATA_DIR` |
-| 75 | previous run still running (lock held) | none; it was skipped |
+| 75 | another run still holds `.update.lock` | none; it was skipped. The lock dies with its process, so it is never stale. It covers all Docker runs, or all direct runs, on one machine; on a Mac, don't mix a direct `Rscript` run with a Docker one at the same time. |
 
 ## Operations
 

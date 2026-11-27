@@ -45,9 +45,11 @@ functions are additive.
   - `publishGEOmetadb.R` — exported `publishGEOmetadb(db, dest_dir)`: gates vs
     `<db dir>/state/last_published.json` (integrity ok [never overridable],
     gse/gsm/gpl not shrunk, completeness gaps from finalize's metaInfo rows ≤
-    last + `tolerance`; `force=TRUE` overrides the latter two) → pigz/gzip into
+    last + `tolerance`; first publish = no state → current gaps become the
+  baseline; `force=TRUE` overrides the latter two) → pigz/gzip into
     `dest_dir` under a temp name → verify → hard-link old to `previous/` →
     atomic rename; `.md5` + `GEOmetadb.info.json`. Only reads the DB.
+    `tests/test_publishGEOmetadb.R` (hermetic, no network) covers every gate.
   - (pre-existing: `geoConvert.R`, `columnDescriptions.R`, `getSQLiteFile.R`, `getBiocPlatformMap.R`)
 - `inst/scripts/run_update.R` — **THE one update command** (no other run
   scripts exist; `run_enrich.R`, `docker/update.R`, `docker/publish.sh` were
@@ -58,7 +60,11 @@ functions are additive.
   every option also from env (STEPS, DB, PUBLISH_DIR, ...). Per run
   `<db dir>/runs/<YYYYmmdd-HHMMSS>/` = scratch + `info.json` written LAST on
   every exit (docker/label uses it). Redacts the API key from all output.
-  Exit 0 ok / 1 error / 3 publish gates failed. macOS re-exec for fork safety.
+  Exit 0 ok / 1 error / 3 publish gates failed / 75 locked. Lock = an
+  EXCLUSIVE transaction on `<db dir>/.update.lock` held for the whole run
+  (POSIX lock dies with the process: never stale; per kernel, so a direct
+  macOS run and a Docker Desktop run are NOT mutually excluded). macOS
+  re-exec for fork safety.
   (The old `run_update_stream.R` crew orchestrator was **removed** 2026-07-19 —
   its bulk/CGI capability is folded into `updateGEOmetadb(source=)`; git history
   keeps it if the streaming straggler-immunity is ever wanted again.)
@@ -70,8 +76,10 @@ functions are additive.
   default `<checkout>/data` → `/data`, optional `HOST_WWW_DIR` → `/www` =
   publish target; container `geometadb-update-<pid>`, `--user` = data owner;
   passes args through; prints only on failure for cron MAILTO),
-  `entrypoint.sh` (flock `/data/.lock` → disk check → `run_update.R "$@"`
-  → prune runs). Exit 4 low disk / 75 locked. Working DB is
+  `entrypoint.sh` (disk check → `run_update.R "$@"` → prune runs; the lock
+  is run_update.R's). Exit 4 low disk. `run.sh` refuses to start unless
+  `HOST_WWW_DIR` (if set) exists and is writable (Docker would create a
+  missing mount source root-owned). Working DB is
   `GEOmetadb_update.sqlite` everywhere (`GEOmetadb.sqlite` = the read-only
   2024 source on the dev Mac). `README.md` is the runbook. Tested 2026-11-27:
   direct Rscript + Docker runs, lock, gate fail → `--steps=publish --force`,
@@ -171,8 +179,9 @@ functions are additive.
   1 kB/s for 60 s is aborted (connect timeout 30 s). CGI also has a 300 s cap.
 - **API key hygiene**: `discoverNewGSE` POSTs to esearch so `api_key` is never
   in a URL (base `url()` warnings echo the full URL, key included);
-  `docker/update.R` also redacts `api_key=`/the key from all logs, and only
-  `public_info.json` (no warnings) is published to the web.
+  `inst/scripts/run_update.R` also redacts `api_key=`/the key from all its
+  output, and the published `GEOmetadb.info.json` (written by
+  `publishGEOmetadb()`) carries no warnings.
 - **Discovery completeness**: every esearch page but the last must hold
   exactly 100k IDs, `<ERROR>` bodies are retried, and the run stops if the
   unique UIDs fall >1000 short of `<Count>` (first `<Count>` tag = total).

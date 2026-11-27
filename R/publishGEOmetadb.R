@@ -6,7 +6,8 @@
 ##        integrity ok (`integrity` from finalizeGEOmetadb(), else PRAGMA quick_check);
 ##        gse / gsm / gpl counts did not shrink;
 ##        completeness gaps (from finalizeGEOmetadb()'s metaInfo rows) grew by
-##        no more than `tolerance`.
+##        no more than `tolerance` (on the first publish there is no baseline:
+##        the current gaps become it).
 ##      If any fails, nothing is written and status "gates_failed" is returned
 ##      (unless force = TRUE; integrity is never overridden).
 ##   2. compresses into `dest_dir` under a temporary name (pigz when available,
@@ -76,6 +77,9 @@ function(db        = file.path("data", "GEOmetadb_update.sqlite"),
             fail <- c(fail, sprintf("%s count shrank: %d -> %d", t, prev$counts[[t]], counts[[t]]))
     if (is.na(gaps))
         fail <- c(fail, "no completeness counts in metaInfo -- run finalizeGEOmetadb() first")
+    else if (is.null(prev))
+        ## first publish: nothing to compare with -- today's gaps become the baseline
+        say("first publish: %d completeness gap(s) recorded as the baseline", gaps)
     else {
         prev_gaps <- if (!is.null(prev$completeness_gaps)) prev$completeness_gaps else 0
         if (gaps > prev_gaps + tolerance)

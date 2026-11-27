@@ -36,7 +36,8 @@
 #   Rscript inst/scripts/run_update.R --steps=enrich,finalize
 #   Rscript inst/scripts/run_update.R --steps=publish --dest=/var/www/geo --force
 #
-# Exit status: 0 ok, 1 error, 3 publish gates failed (nothing published).
+# Exit status: 0 ok, 1 error, 3 publish gates failed (nothing published),
+#              75 another run holds the lock (<db dir>/.update.lock).
 
 ## ---- locate the checkout ------------------------------------------------------
 script <- normalizePath(sub("^--file=", "",
@@ -94,6 +95,22 @@ steps <- intersect(all_steps, trimws(steps))           # canonical order
 if (!length(steps)) usage("no valid --steps")
 if ("publish" %in% steps && !nzchar(dest)) usage("publish needs --dest=DIR (or PUBLISH_DIR)")
 if ("publish" %in% steps && !dir.exists(dest)) usage(paste("--dest does not exist:", dest))
+## ---- one run at a time per data directory ----------------------------------------
+## An EXCLUSIVE transaction on a small SQLite lock file, held until this process
+## exits. The OS drops the lock when the process dies (POSIX file locks), so a
+## killed run never leaves a stale lock behind. Taken before the run directory
+## exists, so a refused run leaves no info.json. (Covers runs on one kernel: all
+## Docker runs, or all direct runs; not a direct macOS run vs a Docker Desktop one.)
+dir.create(dirname(db), recursive = TRUE, showWarnings = FALSE)
+lock_con <- dbConnect(SQLite(), file.path(dirname(db), ".update.lock"), synchronous = NULL)
+dbExecute(lock_con, "PRAGMA busy_timeout = 0")
+if (!isTRUE(tryCatch({ dbExecute(lock_con, "BEGIN EXCLUSIVE"); TRUE }, error = function(e) FALSE))) {
+    cat(sprintf("[%s] another GEOmetadb update holds %s -- exiting\n",
+                format(Sys.time(), "%Y-%m-%d %H:%M:%S"), file.path(dirname(db), ".update.lock")),
+        file = stderr())
+    quit(save = "no", status = 75)
+}
+
 cache   <- file.path(dirname(db), "enrich_cache.sqlite")
 run_id  <- format(Sys.time(), "%Y%m%d-%H%M%S")
 run_dir <- file.path(dirname(db), "runs", run_id)
