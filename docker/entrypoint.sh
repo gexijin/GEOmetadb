@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # entrypoint.sh -- runs INSIDE the container for the scheduled job (started by
-# .devcontainer/run.sh; also usable from a dev-container shell). Checks free
+# docker/run.sh; also usable from a dev-container shell). Checks free
 # disk, then hands everything to the one update command,
 # inst/scripts/run_update.R, from the mounted repo (which takes the lock).
 #

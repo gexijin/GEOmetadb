@@ -34,4 +34,4 @@ memory/
 /data
 
 # Container job settings (hold the NCBI and OpenAI keys)
-.devcontainer/geometadb.env
+docker/geometadb.env

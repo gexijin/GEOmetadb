@@ -1,9 +1,9 @@
-// Dev container for GEOmetadb. Same image as the scheduled job (.devcontainer/run.sh),
+// Dev container for GEOmetadb. Same image as the scheduled job (docker/run.sh),
 // with the checkout at /repo, the same path the job uses. Data stay in ./data (gitignored).
-// See .devcontainer/README.md.
+// See docker/README.md.
 {
   "name": "GEOmetadb",
-  "build": { "dockerfile": "Dockerfile", "context": "." },
+  "build": { "dockerfile": "../docker/Dockerfile", "context": "../docker" },
   "workspaceMount": "source=${localWorkspaceFolder},target=/repo,type=bind",
   "workspaceFolder": "/repo",
   "remoteUser": "dev",

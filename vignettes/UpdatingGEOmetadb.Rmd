@@ -47,7 +47,7 @@ Two exported functions do the whole job:
   and swap it in as the public download (atomic rename, `.md5`, info file).
 
 All of this is one command, `inst/scripts/run_update.R`, which the scheduled
-container job (`.devcontainer/run.sh`, see `.devcontainer/README.md`) runs
+container job (`docker/run.sh`, see `docker/README.md`) runs
 weekly. LLM curation of the new series (GEOmine Stage 1, vendored in
 `geomine/`), which publishes `annotations.csv`, is a separate, optional command,
 `inst/scripts/run_label.R`; it is off by default.
@@ -134,11 +134,11 @@ updateGEOmetadb(target = Inf)
 ```
 
 In practice an update is run with the repository's one update command, either
-in the container (the scheduled weekly job; see `.devcontainer/README.md`):
+in the container (the scheduled weekly job; see `docker/README.md`):
 
 ```sh
-.devcontainer/run.sh                          # update, enrich, repair, finalize (+ publish)
-.devcontainer/run.sh --steps=enrich,finalize  # any subset of the steps
+docker/run.sh                          # update, enrich, repair, finalize (+ publish)
+docker/run.sh --steps=enrich,finalize  # any subset of the steps
 ```
 
 or with `Rscript` from the checkout, in a shell of the dev container

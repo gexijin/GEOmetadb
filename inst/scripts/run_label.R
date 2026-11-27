@@ -6,7 +6,7 @@
 # update do the same work at its end with `run_update.R --label`.
 #
 #   Rscript inst/scripts/run_label.R [options]
-#   (container: .devcontainer/run.sh label [options])
+#   (container: docker/run.sh label [options])
 #
 #   --db=FILE   GEOmetadb file (default <repo>/data/GEOmetadb_update.sqlite); only read
 #   --check     no paid call, nothing registered: gates (dry run) + GEOmine preflight

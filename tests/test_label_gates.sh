@@ -4,7 +4,7 @@
 # against the vendored GEOmine code. Builds small synthetic GEOmetadb files whose
 # partitions sit just above/below the largest hand-registered snapshot; no real
 # data, no network, no key. Needs R (DBI, RSQLite) and sqlite3: run it in the
-# container, e.g. `.devcontainer/run.sh test` or `bash tests/test_label_gates.sh`.
+# container, e.g. `docker/run.sh test` or `bash tests/test_label_gates.sh`.
 set -uo pipefail
 GM="$(cd "$(dirname "$0")/../geomine" && pwd)"
 T=$(mktemp -d)

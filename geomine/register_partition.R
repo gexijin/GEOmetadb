@@ -66,7 +66,7 @@ if (!is.null(have)) {
   }
   say("REFUSED: '%s' is registered as %s but measures %s.", ts, fmt(have), fmt(got))
   say("The file changed in place under the same metaInfo timestamp. This needs a human:")
-  say("see 'In-place change' in GEOmetadb/.devcontainer/README.md.")
+  say("see 'In-place change' in GEOmetadb/docker/README.md.")
   quit(save = "no", status = 3)
 }
 

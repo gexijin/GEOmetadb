@@ -79,13 +79,16 @@ functions are additive.
   (The old `run_update_stream.R` crew orchestrator was **removed** 2026-07-19 —
   its bulk/CGI capability is folded into `updateGEOmetadb(source=)`; git history
   keeps it if the streaming straggler-immunity is ever wanted again.)
-- `.devcontainer/` — **everything runs in ONE image** (`Dockerfile` = R +
+- `docker/` — **everything runs in ONE image** (`Dockerfile` = R +
   pipeline, label and Suggests deps + pigz/sqlite3/git/pandoc; NO code, data or
-  secrets; user `dev` uid 1000 for the dev container). `devcontainer.json`
+  secrets; user `dev` uid 1000 for the dev container). The job files live in
+  `docker/` (moved out of `.devcontainer/` 2026-11-27: running the update in a
+  container has nothing to do with dev containers); `.devcontainer/` holds ONLY
+  `devcontainer.json`, which builds `../docker/Dockerfile` and
   mounts the checkout at `/repo` (same path as the job; data `/repo/data`,
   keys via `${localEnv:...}`). `run.sh` = host launcher for the weekly cron on
-  the Linux server (replaced `docker/` 2026-11-27): env from
-  `.devcontainer/geometadb.env` [gitignored], `HOST_DATA_DIR` default
+  the Linux server: env from
+  `docker/geometadb.env` [gitignored], `HOST_DATA_DIR` default
   `<checkout>/data` → `/data`, optional `HOST_WWW_DIR` → `/www`; container
   `geometadb-update-<pid>` with `--init` (signals reach R), `--user` = data
   owner; `run.sh build|test|bash`; prints only on failure for cron MAILTO;
@@ -99,7 +102,7 @@ functions are additive.
   `--db --check --force`; takes the SAME `.update.lock` (exit 75 if an update
   runs), run dir `runs/<id>-label/` (`label.log`, `info.json`), runs
   `geomine/label.sh`. Exit 0 (unresolved = warning) / 1 / 5 gates refused /
-  6 label failed / 75. Container: `.devcontainer/run.sh label [--check|--force]`.
+  6 label failed / 75. Container: `docker/run.sh label [--check|--force]`.
 - `geomine/` — the curation worker (excluded from the build): `code/` = GEOmine
   Stage-1 code vendored byte-identical at one commit (`VENDORED`; GEOmine has
   NO git remote, re-vendor with `geomine/vendor.sh /path/to/GEOmine`),
@@ -481,15 +484,15 @@ Rscript -e 'library(RSQLite);
 #  NCBI about the 2 series; then also source R/enrichGSE.R above.)
 ```
 
-## How to run an update (one command; runbook = `.devcontainer/README.md`)
+## How to run an update (one command; runbook = `docker/README.md`)
 ```sh
-.devcontainer/run.sh                            # weekly job: update,enrich,repair,finalize(,publish)
-.devcontainer/run.sh --steps=enrich,finalize    # any subset; any run_update.R option
-.devcontainer/run.sh --steps=publish --force    # after checking a gate refusal
-.devcontainer/run.sh label                      # LLM curation (separate, optional; = run_label.R)
-.devcontainer/run.sh label --check              # curation plumbing, no paid call
-.devcontainer/run.sh --label                    # update, then curation
-.devcontainer/run.sh test                       # hermetic tests
+docker/run.sh                            # weekly job: update,enrich,repair,finalize(,publish)
+docker/run.sh --steps=enrich,finalize    # any subset; any run_update.R option
+docker/run.sh --steps=publish --force    # after checking a gate refusal
+docker/run.sh label                      # LLM curation (separate, optional; = run_label.R)
+docker/run.sh label --check              # curation plumbing, no paid call
+docker/run.sh --label                    # update, then curation
+docker/run.sh test                       # hermetic tests
 # in the dev container: Rscript inst/scripts/run_update.R --steps=...
 # directly on the Mac (the script re-execs with the fork-safety env itself):
 export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')

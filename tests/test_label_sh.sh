@@ -3,7 +3,7 @@
 # GEOmine exits count as "unresolved" (publish, exit 2) and which are errors
 # (exit 1, pending.env kept so the in-flight batch is resumed). Runs the REAL
 # label.sh against stand-in GEOmine scripts; no network, no key, no real data.
-# Needs R and sqlite3: run it in the container (`.devcontainer/run.sh test`).
+# Needs R and sqlite3: run it in the container (`docker/run.sh test`).
 set -uo pipefail
 GM="$(cd "$(dirname "$0")/../geomine" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

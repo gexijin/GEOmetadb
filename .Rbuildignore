@@ -12,4 +12,5 @@
 ^GEOmetadb\.Rcheck$
 ^GEOmetadb_.*\.tar\.gz$
 ^\.devcontainer$
+^docker$
 ^geomine$

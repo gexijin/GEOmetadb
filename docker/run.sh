@@ -2,20 +2,20 @@
 # run.sh -- HOST-side launcher of the weekly job, called by cron on the Linux
 # server (or by hand on any machine with Docker). Runs the one update command,
 # inst/scripts/run_update.R, from THIS checkout in a throwaway container of the
-# dev-container image (.devcontainer/Dockerfile).
+# image built from docker/Dockerfile.
 #
-#   .devcontainer/run.sh                  weekly run: update, enrich, repair, finalize,
+#   docker/run.sh                  weekly run: update, enrich, repair, finalize,
 #                                         publish (when HOST_WWW_DIR is set)
-#   .devcontainer/run.sh --steps=enrich,finalize      any run_update.R options
-#   .devcontainer/run.sh --steps=publish --force      publish after a gate refused it
-#   .devcontainer/run.sh --label          the weekly run, then LLM curation (opt-in)
-#   .devcontainer/run.sh label            LLM curation only (inst/scripts/run_label.R)
-#   .devcontainer/run.sh label --check    curation plumbing, no paid call
-#   .devcontainer/run.sh build            (re)build the image (dependencies only)
-#   .devcontainer/run.sh test             hermetic tests (no network, no data)
-#   .devcontainer/run.sh bash             shell in the container
+#   docker/run.sh --steps=enrich,finalize      any run_update.R options
+#   docker/run.sh --steps=publish --force      publish after a gate refused it
+#   docker/run.sh --label          the weekly run, then LLM curation (opt-in)
+#   docker/run.sh label            LLM curation only (inst/scripts/run_label.R)
+#   docker/run.sh label --check    curation plumbing, no paid call
+#   docker/run.sh build            (re)build the image (dependencies only)
+#   docker/run.sh test             hermetic tests (no network, no data)
+#   docker/run.sh bash             shell in the container
 #
-# Settings: .devcontainer/geometadb.env (copy geometadb.env.example; gitignored).
+# Settings: docker/geometadb.env (copy geometadb.env.example; gitignored).
 # Full output is appended to $HOST_DATA_DIR/logs/cron.log. Prints NOTHING on
 # success and a short summary otherwise, so cron's MAILTO mails you only when
 # something went wrong (ALWAYS_REPORT=1 also reports success).
@@ -68,7 +68,7 @@ if [ "${1:-}" = bash ]; then exec "$DOCKER" run -it "${opts[@]}" -w /repo "$IMAG
 
 job=update; [ "${1:-}" = label ] && job=curation
 { echo; echo "===== $(date '+%F %T') run.sh $* ====="; } >> "$LOG"
-"$DOCKER" run "${opts[@]}" "$IMAGE" bash /repo/.devcontainer/entrypoint.sh "$@" >> "$LOG" 2>&1
+"$DOCKER" run "${opts[@]}" "$IMAGE" bash /repo/docker/entrypoint.sh "$@" >> "$LOG" 2>&1
 status=$?
 
 case $status in

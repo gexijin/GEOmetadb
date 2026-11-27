@@ -1,21 +1,21 @@
 # Running GEOmetadb in a container (development + the weekly job)
 
 Everything in this repository runs in **one container image**, built from
-`.devcontainer/Dockerfile`. The image holds R and the dependencies only. The
+`docker/Dockerfile`. The image holds R and the dependencies only. The
 checkout is mounted at `/repo`, so `git pull` is the whole code update, and the
 data stay in a host directory.
 
 - **Development:** open the repo in VS Code (or any dev-container client) and
-  choose *Reopen in Container*. You get a shell with R, `sqlite3` and `pandoc`,
+  choose *Reopen in Container* (`.devcontainer/devcontainer.json`, optional). You get a shell with R, `sqlite3` and `pandoc`,
   at `/repo`, with the data in `/repo/data`.
-- **The weekly job:** `.devcontainer/run.sh`, from cron on the Linux server.
+- **The weekly job:** `docker/run.sh`, from cron on the Linux server.
   It starts a throwaway container from the same image and runs the update
   command. **LLM curation is a separate command** and is off by default:
 
 ```
-.devcontainer/run.sh        ──► /repo/inst/scripts/run_update.R   ← the update
+docker/run.sh        ──► /repo/inst/scripts/run_update.R   ← the update
                                   update → enrich → repair → finalize → publish
-.devcontainer/run.sh label  ──► /repo/inst/scripts/run_label.R    ← curation (optional)
+docker/run.sh label  ──► /repo/inst/scripts/run_label.R    ← curation (optional)
                                   gates → GEOmine Stage 1 (OpenAI Batch) → annotations.csv
 ```
 
@@ -41,7 +41,7 @@ is being labelled, and an update and a curation run never overlap.
 
 ```
 <checkout>/                         mounted at /repo (read-only for the job)
-  .devcontainer/geometadb.env       your settings + keys (gitignored, chmod 600)
+  docker/geometadb.env       your settings + keys (gitignored, chmod 600)
   geomine/code/                     vendored GEOmine Stage-1 code (geomine/VENDORED = commit)
 HOST_DATA_DIR/  (default <checkout>/data; /data in the job, /repo/data in the dev container)
   GEOmetadb_update.sqlite           the working database (~27 GB), updated in place
@@ -89,14 +89,14 @@ git clone -b data-update https://github.com/<org>/GEOmetadb.git /srv/geometadb/G
 cd /srv/geometadb/GEOmetadb
 
 # 2. settings
-cp .devcontainer/geometadb.env.example .devcontainer/geometadb.env
-chmod 600 .devcontainer/geometadb.env
-$EDITOR .devcontainer/geometadb.env  # NCBI_API_KEY, OPENAI_API_KEY, HOST_WWW_DIR, TZ, CORES
+cp docker/geometadb.env.example docker/geometadb.env
+chmod 600 docker/geometadb.env
+$EDITOR docker/geometadb.env  # NCBI_API_KEY, OPENAI_API_KEY, HOST_WWW_DIR, TZ, CORES
 mkdir -p /var/www/html/geo           # = HOST_WWW_DIR, writable by you
 
 # 3. image (~10 min)
-.devcontainer/run.sh build
-.devcontainer/run.sh test            # hermetic tests: must end "ALL PASS"
+docker/run.sh build
+docker/run.sh test            # hermetic tests: must end "ALL PASS"
 
 # 4. data: start from the current finalized database, the enrich cache and the
 #    GEOmine Stage-1 store, copied from the machine that has them. Make
@@ -110,16 +110,16 @@ mkdir -p /var/www/html/geo           # = HOST_WWW_DIR, writable by you
 
 # 5. curation only (skip if you don't use it): prove the plumbing without
 #    spending (gates dry + GEOmine preflight)
-.devcontainer/run.sh label --check; echo "exit $?"
+docker/run.sh label --check; echo "exit $?"
 grep -E 'work list|CHECK' data/logs/cron.log | tail -3
 
 # 6. first full run by hand (prints nothing on success). The first publish has
 #    no baseline: its completeness gaps become the baseline for later ones.
-.devcontainer/run.sh; echo "exit $?"
+docker/run.sh; echo "exit $?"
 tail -f data/logs/cron.log           # in another terminal
 
 # 7. cron
-crontab -e      # paste .devcontainer/crontab.example; fix the path and MAILTO;
+crontab -e      # paste docker/crontab.example; fix the path and MAILTO;
                 # uncomment the curation line, or set LABEL=1 (not both)
 ```
 
@@ -142,16 +142,16 @@ Set `ALWAYS_REPORT=1` to also get a weekly success line.
 `run_label.R` (see their headers):
 
 ```sh
-.devcontainer/run.sh                                  # the weekly run
-.devcontainer/run.sh --steps=update --target=20       # load 20 new series only
-.devcontainer/run.sh --steps=enrich,finalize          # redo enrichment
-.devcontainer/run.sh --steps=publish --force          # publish after a gate refused it (checked by you)
-.devcontainer/run.sh --label                          # the weekly run, then curation
-.devcontainer/run.sh label                            # curation only (publishes annotations.csv)
-.devcontainer/run.sh label --check                    # curation plumbing, no paid call
-.devcontainer/run.sh label --force                    # curate despite refused partition gates
-.devcontainer/run.sh --steps=update --source=cgi --cores=1 --worklist=/data/runs/<id>/failed.txt
-.devcontainer/run.sh bash                             # shell: R, sqlite3 /data/GEOmetadb_update.sqlite
+docker/run.sh                                  # the weekly run
+docker/run.sh --steps=update --target=20       # load 20 new series only
+docker/run.sh --steps=enrich,finalize          # redo enrichment
+docker/run.sh --steps=publish --force          # publish after a gate refused it (checked by you)
+docker/run.sh --label                          # the weekly run, then curation
+docker/run.sh label                            # curation only (publishes annotations.csv)
+docker/run.sh label --check                    # curation plumbing, no paid call
+docker/run.sh label --force                    # curate despite refused partition gates
+docker/run.sh --steps=update --source=cgi --cores=1 --worklist=/data/runs/<id>/failed.txt
+docker/run.sh bash                             # shell: R, sqlite3 /data/GEOmetadb_update.sqlite
 ```
 
 In the dev container, run the same commands directly:
@@ -240,10 +240,10 @@ writes a new timestamp that goes through the normal gates.
 
 - **Update the code:** `git pull` (or the optional cron line in
   `crontab.example`). Rebuild the image only when a dependency changes:
-  `.devcontainer/run.sh build`.
+  `docker/run.sh build`.
 - **Update GEOmine** (prompt, model, schema, vocabulary, …): on a machine with
   the GEOmine checkout, `geomine/vendor.sh /path/to/GEOmine`, review
-  `git diff --stat geomine/code`, run `.devcontainer/run.sh test`, commit. A
+  `git diff --stat geomine/code`, run `docker/run.sh test`, commit. A
   **schema or vocabulary bump** turns every carried-forward label into work;
   the relabel cap then refuses the run (exit 6). That is intended: a full
   relabel is a deliberate, hand-launched job, not a cron job.

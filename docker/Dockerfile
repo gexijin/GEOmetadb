@@ -1,10 +1,10 @@
-# The ONE container for this repository: the dev container (devcontainer.json)
-# and the scheduled weekly job (.devcontainer/run.sh, cron) both use this image.
+# The ONE container for this repository: the dev container (.devcontainer/devcontainer.json)
+# and the scheduled weekly job (docker/run.sh, cron) both use this image.
 # It holds R and the dependencies only -- no code, no data, no secrets. The
 # checkout is mounted at /repo and run from there, so `git pull` is the whole
 # code update; rebuild only when a dependency changes.
 #
-#   .devcontainer/run.sh build          (or "Rebuild Container" in the editor)
+#   docker/run.sh build          (or "Rebuild Container" in the editor)
 
 ARG R_VERSION=4.6.1
 FROM rocker/r-ver:${R_VERSION}

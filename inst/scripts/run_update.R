@@ -1,6 +1,6 @@
 #!/usr/bin/env Rscript
 # run_update.R -- THE command that updates GEOmetadb data, wherever it runs: in
-# the container (.devcontainer/run.sh from cron, or a shell in the dev container),
+# the container (docker/run.sh from cron, or a shell in the dev container),
 # or directly with Rscript.
 # Runs the package code straight from this checkout (sources R/), so a
 # `git pull` is the whole code update.

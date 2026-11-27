@@ -66,7 +66,7 @@ export GEOMINE_LABEL_PARTITIONS="$LABEL_DIR/state/label_partitions.tsv"
 export GEOMINE_CODE_REVISION
 GEOMINE_CODE_REVISION=$(sed -n 's/^commit=//p' "$HERE/VENDORED" 2>/dev/null)
 export ANNOT_REASONING=low
-[ -s data/geomine.sqlite ] || die "no Stage-1 store at $LABEL_DIR/data/geomine.sqlite -- bootstrap it once (see .devcontainer/README.md)"
+[ -s data/geomine.sqlite ] || die "no Stage-1 store at $LABEL_DIR/data/geomine.sqlite -- bootstrap it once (see docker/README.md)"
 
 ts=$(sqlite3 -readonly "$DB" "SELECT value FROM metaInfo WHERE name='creation timestamp'") \
   || die "cannot read metaInfo of $DB"
@@ -99,7 +99,7 @@ since "$mark" | grep -E 'measured partition|baseline:|delta:|GATES FAILED|\]   -
   | sed 's/^\[[^]]*\] /  /'
 if [ "$st" -eq 3 ]; then
   say "the registration gates REFUSED snapshot '$ts' (lines above). If understood:"
-  say "  run_label.R --force   (container: .devcontainer/run.sh label --force)"
+  say "  run_label.R --force   (container: docker/run.sh label --force)"
   rm -f state/pending.env
   exit 3
 fi
