@@ -1,8 +1,9 @@
 # geomine/ — the `label` step (GEOmine Stage-1 LLM curation)
 
-Not part of the R package (excluded by `.Rbuildignore`). Run by
-`inst/scripts/run_update.R --steps=label`; the operations guide is
-`.devcontainer/README.md` ("The label step").
+Not part of the R package (excluded by `.Rbuildignore`). Run by the separate
+curation command `inst/scripts/run_label.R` (container: `.devcontainer/run.sh
+label`), or optionally at the end of an update (`run_update.R --label`); off by
+default. The operations guide is `.devcontainer/README.md` ("Curation").
 
 | file | role |
 |---|---|

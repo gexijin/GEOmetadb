@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# label.sh -- the `label` step of inst/scripts/run_update.R: GEOmine Stage-1
-# labelling (LLM curation) of the series new or changed in the GEOmetadb DB.
+# label.sh -- the worker of the curation command inst/scripts/run_label.R (and
+# of the optional `label` step of run_update.R): GEOmine Stage-1 labelling (LLM
+# curation) of the series new or changed in the GEOmetadb DB.
 #
 #   label.sh run      register the DB's 1a/1b partition (gates), label through the
 #                     OpenAI Batch API and WAIT for it (usually 1-2 h, at most ~24 h),
@@ -9,7 +10,7 @@
 #   label.sh check    gates (dry run) + GEOmine preflight; no paid call, nothing written
 #                     except the working copy of the code
 #
-# Called by run_update.R while it holds the update lock, so the DB cannot change
+# Called by run_label.R / run_update.R while they hold the update lock, so the DB cannot change
 # underneath (no frozen snapshot is needed). Settings from the environment:
 #   GEOMETADB_DB     the live GEOmetadb file (required; only read)
 #   LABEL_DIR        GEOmine's working tree + store (default <db dir>/geomine_label)
@@ -96,7 +97,7 @@ since "$mark" | grep -E 'measured partition|baseline:|delta:|GATES FAILED|\]   -
   | sed 's/^\[[^]]*\] /  /'
 if [ "$st" -eq 3 ]; then
   say "the registration gates REFUSED snapshot '$ts' (lines above). If understood:"
-  say "  run_update.R --steps=label --force-label"
+  say "  run_label.R --force   (container: .devcontainer/run.sh label --force)"
   rm -f state/pending.env
   exit 3
 fi

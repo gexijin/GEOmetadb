@@ -1,12 +1,18 @@
 # GEOmetadb weekly update -- install with `crontab -e` as the user that owns
-# the data directory and is in the `docker` group. A run takes ~1.5-2 h, plus
-# the label step's OpenAI Batch wait (usually 1-2 h, at most ~24 h).
+# the data directory and is in the `docker` group. A run takes ~1.5-2 h.
 # Cron mails whatever run.sh prints; run.sh prints only on failure.
 MAILTO=you@example.org
 PATH=/usr/local/bin:/usr/bin:/bin
 
 # Sundays 02:00 (server local time). Use the path of YOUR checkout.
 0 2 * * 0  /srv/geometadb/GEOmetadb/.devcontainer/run.sh
+
+# Optional LLM curation (off by default), as its own job: Sundays 08:00, after the
+# update. If the update is still running, it exits 75 (cron mails a "skipped"
+# line) and next week's run catches up -- curation is incremental. It waits for
+# the OpenAI Batch (usually 1-2 h, at most ~24 h). Or set LABEL=1 in
+# geometadb.env to curate at the end of the weekly run instead -- not both.
+#0 8 * * 0  /srv/geometadb/GEOmetadb/.devcontainer/run.sh label
 
 # Optional: keep the code current (the image needs no rebuild for code changes)
 #30 1 * * 0  git -C /srv/geometadb/GEOmetadb pull -q --ff-only

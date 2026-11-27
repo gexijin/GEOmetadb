@@ -48,8 +48,9 @@ Two exported functions do the whole job:
 
 All of this is one command, `inst/scripts/run_update.R`, which the scheduled
 container job (`.devcontainer/run.sh`, see `.devcontainer/README.md`) runs
-weekly. The same command's optional `label` step adds LLM curation of the new
-series (GEOmine Stage 1, vendored in `geomine/`) and publishes `annotations.csv`.
+weekly. LLM curation of the new series (GEOmine Stage 1, vendored in
+`geomine/`), which publishes `annotations.csv`, is a separate, optional command,
+`inst/scripts/run_label.R`; it is off by default.
 
 The design is **additive, resumable, and idempotent**: the source database is
 never modified, series already present are skipped, and the database itself is
@@ -136,7 +137,7 @@ In practice an update is run with the repository's one update command, either
 in the container (the scheduled weekly job; see `.devcontainer/README.md`):
 
 ```sh
-.devcontainer/run.sh                          # update, enrich, repair, finalize (+ publish, label)
+.devcontainer/run.sh                          # update, enrich, repair, finalize (+ publish)
 .devcontainer/run.sh --steps=enrich,finalize  # any subset of the steps
 ```
 

@@ -8,16 +8,16 @@
 #   Rscript inst/scripts/run_update.R [options]
 #
 #   --steps=LIST   comma list, run in this order (default update,enrich,repair,
-#                  finalize -- plus publish when --dest is set, plus label when
-#                  OPENAI_API_KEY is set):
+#                  finalize -- plus publish when --dest is set):
 #                    update    discover new GSE, harvest from FTP, load
 #                    enrich    PubMed IDs refresh + bioproject/SRA/PubMed text
 #                    repair    complete series whose samples are missing
 #                    finalize  index, completeness, VACUUM, ANALYZE, integrity_check
 #                    publish   gates vs last publish, then atomic swap into --dest
-#                    label     GEOmine Stage-1 LLM curation of new/changed series
-#                              (geomine/label.sh; OpenAI Batch, waits for it), then
-#                              annotations.csv into ANNOTATIONS_DIR (default <db dir>)
+#                    label     OPTIONAL, never a default: GEOmine Stage-1 LLM curation
+#                              of new/changed series, then annotations.csv. The same
+#                              work as the separate curation command run_label.R,
+#                              done here under this run's lock, after everything else
 #   --db=FILE      working database (default <repo>/data/GEOmetadb_update.sqlite)
 #   --dest=DIR     web directory to publish GEOmetadb.sqlite.gz (+ .md5, info.json) into
 #   --target=N     series to load before stopping (default Inf)
@@ -27,15 +27,13 @@
 #   --keep-previous=N  old downloads kept in DIR/previous (default 1)
 #   --force        publish even if the count/completeness gates fail
 #                  (never if integrity is not ok)
-#   --force-label  label even if the snapshot's partition gates fail
-#   --label-check  label step without any paid call: gates (dry) + GEOmine preflight
+#   --label        also run the label step (= adding label to the steps; env LABEL=1)
 #
 # Every option can also come from the environment (STEPS, DB, PUBLISH_DIR,
 # TARGET, BATCH, CORES, SKIP, SOURCE, WORKLIST, COMPLETENESS_TOLERANCE,
 # KEEP_PREVIOUS, FORCE, PUBLISH_NAME); a command-line option wins.
-# NCBI_API_KEY / NCBI_EMAIL / OPENAI_API_KEY are read from the environment, and
-# label settings too (LABEL_DIR, ANNOTATIONS_DIR, LABEL_MAX_NEW, LABEL_MAX_DROP,
-# STAGE1_UPDATE_MAX_RELABEL; see geomine/label.sh).
+# NCBI_API_KEY / NCBI_EMAIL are read from the environment; the label step reads
+# OPENAI_API_KEY and its settings there too (see inst/scripts/run_label.R).
 #
 # Each run gets a directory <db dir>/runs/<YYYYmmdd-HHMMSS>/ (worklists, logs,
 # label.log, info.json -- written last, on every exit).
@@ -44,11 +42,11 @@
 #   Rscript inst/scripts/run_update.R                       # update+enrich+repair+finalize
 #   Rscript inst/scripts/run_update.R --steps=enrich,finalize
 #   Rscript inst/scripts/run_update.R --steps=publish --dest=/var/www/geo --force
-#   Rscript inst/scripts/run_update.R --steps=label --label-check
+#   Rscript inst/scripts/run_update.R --label                # ... then curate the new series
 #
 # Exit status: 0 ok, 1 error, 3 publish gates failed (nothing published),
-#              5 label gates refused the snapshot (nothing labelled), 6 label step
-#              failed (the database part of the run is fine),
+#              5 label gates refused the snapshot / 6 label step failed (only with
+#              --label; the database part of the run is fine),
 #              75 another run holds the lock (<db dir>/.update.lock).
 
 ## ---- locate the checkout ------------------------------------------------------
@@ -79,7 +77,7 @@ bad <- args[!grepl("^--[a-z-]+(=.*)?$", args)]
 if (length(bad)) usage(paste("unrecognized argument(s):", paste(bad, collapse = " ")))
 cli <- setNames(sub("^--[a-z-]+=?", "", args), sub("=.*$", "", sub("^--", "", args)))
 known <- c("steps", "db", "dest", "target", "batch", "cores", "skip", "source", "worklist",
-           "tolerance", "keep-previous", "force", "name", "force-label", "label-check")
+           "tolerance", "keep-previous", "force", "name", "label")
 if (length(setdiff(names(cli), known))) usage(paste("unknown option(s):",
                                                     paste(setdiff(names(cli), known), collapse = " ")))
 opt <- function(key, envvar, default) {
@@ -89,9 +87,7 @@ opt <- function(key, envvar, default) {
 db        <- opt("db", "DB", file.path(repo, "data", "GEOmetadb_update.sqlite"))
 dest      <- opt("dest", "PUBLISH_DIR", "")
 steps     <- strsplit(opt("steps", "STEPS", paste0("update,enrich,repair,finalize",
-                                                   if (nzchar(dest)) ",publish" else "",
-                                                   if (nzchar(Sys.getenv("OPENAI_API_KEY"))) ",label" else "")),
-                      ",")[[1]]
+                                                   if (nzchar(dest)) ",publish" else "")), ",")[[1]]
 target    <- as.numeric(opt("target", "TARGET", "Inf"))
 batch     <- as.integer(opt("batch", "BATCH", "150"))
 cores     <- as.integer(opt("cores", "CORES", "8"))
@@ -103,8 +99,8 @@ keep_prev <- as.integer(opt("keep-previous", "KEEP_PREVIOUS", "1"))
 force     <- "force" %in% names(cli) || toupper(Sys.getenv("FORCE")) %in% c("1", "TRUE", "YES")
 pub_name  <- opt("name", "PUBLISH_NAME", "GEOmetadb.sqlite.gz")
 api_key   <- Sys.getenv("NCBI_API_KEY")
-force_label <- "force-label" %in% names(cli)
-label_check <- "label-check" %in% names(cli)
+if ("label" %in% names(cli) || toupper(Sys.getenv("LABEL")) %in% c("1", "TRUE", "YES"))
+    steps <- c(steps, "label")
 label_dir <- Sys.getenv("LABEL_DIR", file.path(dirname(db), "geomine_label"))
 
 all_steps <- c("update", "enrich", "repair", "finalize", "publish", "label")
@@ -152,8 +148,7 @@ quiet_warnings <- function(expr) withCallingHandlers(expr, warning = function(w)
     invokeRestart("muffleWarning")
 })
 
-## info.json is written LAST, on every exit path (docker/label treats a run as
-## finished when its newest info.json is not older than the DB).
+## info.json is written LAST, on every exit path.
 t0 <- Sys.time(); info <- list()
 finish <- function(status, code) {
     info <- c(list(status = status, run_id = run_id, steps = steps,
@@ -170,7 +165,8 @@ finish <- function(status, code) {
 step <- function(what, expr) tryCatch(quiet_warnings(expr), error = function(e) {
     say("ERROR in %s: %s", what, conditionMessage(e)); finish(paste("error in", what), 1L) })
 
-## The label step: geomine/label.sh (see its header). Output streams to this log;
+## The optional label step: geomine/label.sh, the worker run_label.R also drives
+## (see its header); this run already holds the lock. Output streams to this log;
 ## GEOmine's full output goes to <run dir>/label.log. Returns label.sh's exit code.
 db_timestamp <- function() {
     con <- dbConnect(SQLite(), db, flags = SQLITE_RO); on.exit(dbDisconnect(con))
@@ -207,7 +203,7 @@ say("run %s: steps=%s db=%s | gse=%d gsm=%d gpl=%d", run_id, paste(steps, collap
 ## Its run id comes from the DB timestamp, which is unchanged since: resuming
 ## reattaches to the in-flight batches instead of paying for them again.
 pending <- file.path(label_dir, "state", "pending.env")
-if ("label" %in% steps && "update" %in% steps && !label_check && file.exists(pending)) {
+if ("label" %in% steps && "update" %in% steps && file.exists(pending)) {
     p_ts <- sub("^SNAPSHOT_TS=", "", grep("^SNAPSHOT_TS=", readLines(pending), value = TRUE))
     if (length(p_ts) && identical(p_ts[1], db_timestamp())) {
         say("resuming the unfinished label run for '%s' before updating", p_ts[1])
@@ -284,7 +280,7 @@ if ("publish" %in% steps) {
 ## ---- label (last: the download is not held up by the OpenAI Batch wait) ---------------
 lab <- 0L
 if ("label" %in% steps) {
-    mode <- if (label_check) "check" else if (force_label) "force" else "run"
+    mode <- "run"
     say("label (%s): GEOmine Stage-1 curation; full output in runs/%s/label.log", mode, run_id)
     lab <- run_label(mode)
     lr <- file.path(label_dir, "results", "label_run.json")

@@ -4,12 +4,13 @@
 # disk, then hands everything to the one update command,
 # inst/scripts/run_update.R, from the mounted repo (which takes the lock).
 #
-#   (no args)            update -> enrich -> repair -> finalize -> publish -> label
+#   (no args)            update -> enrich -> repair -> finalize (-> publish)
 #   --steps=... --force  any run_update.R options, passed through
+#   label [--check|--force]   the separate curation command, inst/scripts/run_label.R
 #
-# Exit status: run_update.R's (0 ok, 1 error, 3 publish gates failed, 5 label
-#              gates refused, 6 label failed, 75 another run holds the lock),
-#              or 4 not enough free disk.
+# Exit status: run_update.R's / run_label.R's (0 ok, 1 error, 3 publish gates
+#              failed, 5 label gates refused, 6 label failed, 75 another run holds
+#              the lock), or 4 not enough free disk.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,6 +23,10 @@ if [ -z "${PUBLISH_DIR:-}" ] && [ -d /www ]; then export PUBLISH_DIR=/www; fi
 export SQLITE_TMPDIR="$DATA_DIR/tmp" TMPDIR="$DATA_DIR/tmp"
 
 mkdir -p "$DATA_DIR/tmp" "$DATA_DIR/runs"
+
+if [ "${1:-}" = label ]; then        # curation only: reads the DB, no VACUUM
+  shift; exec Rscript "$REPO/inst/scripts/run_label.R" "$@"
+fi
 
 # One run at a time: run_update.R itself holds a lock ($DATA_DIR/.update.lock)
 # and exits 75 if another run (cron overlap, manual run) has it.

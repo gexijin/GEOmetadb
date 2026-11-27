@@ -55,11 +55,11 @@ functions are additive.
   scripts exist; `run_enrich.R`, `docker/update.R`, `docker/publish.sh` were
   removed 2026-11-27 as duplicates). Sources `R/` from the checkout (no
   install), `--steps=update,enrich,repair,finalize[,publish][,label]` (publish
-  added by default when `--dest`/`PUBLISH_DIR` is set, label when
-  `OPENAI_API_KEY` is set; label runs LAST so the Batch wait never delays the
-  download; publish-gate failure still labels), `--db --dest --target --batch
-  --cores --skip(0) --source --worklist --tolerance --keep-previous --force
-  --force-label --label-check`; every option also from env (STEPS, DB,
+  added by default when `--dest`/`PUBLISH_DIR` is set; label is NEVER a
+  default — opt in with `--label`/`LABEL=1` or list it; it runs LAST so the
+  Batch wait never delays the download; publish-gate failure still labels),
+  `--db --dest --target --batch --cores --skip(0) --source --worklist
+  --tolerance --keep-previous --force --label`; every option also from env (STEPS, DB,
   PUBLISH_DIR, ...). Per run `<db dir>/runs/<YYYYmmdd-HHMMSS>/` = scratch +
   `label.log` + `info.json` written LAST on every exit. Redacts the NCBI and
   OpenAI keys from all output. An unfinished label run (`geomine_label/state/
@@ -90,7 +90,13 @@ functions are additive.
   container is unaffected): disk check → `run_update.R "$@"` → prune runs.
   Exit 4 low disk. `README.md` is the runbook (setup, store bootstrap, exit
   codes, label gates). Working DB is `GEOmetadb_update.sqlite` everywhere.
-- `geomine/` — the `label` step (excluded from the build): `code/` = GEOmine
+- `inst/scripts/run_label.R` — **the separate curation command** (user decision
+  2026-11-27: curation is its own script, optional, off by default):
+  `--db --check --force`; takes the SAME `.update.lock` (exit 75 if an update
+  runs), run dir `runs/<id>-label/` (`label.log`, `info.json`), runs
+  `geomine/label.sh`. Exit 0 (unresolved = warning) / 1 / 5 gates refused /
+  6 label failed / 75. Container: `.devcontainer/run.sh label [--check|--force]`.
+- `geomine/` — the curation worker (excluded from the build): `code/` = GEOmine
   Stage-1 code vendored byte-identical at one commit (`VENDORED`; GEOmine has
   NO git remote, re-vendor with `geomine/vendor.sh /path/to/GEOmine`),
   `label.sh` (copies code into `<db dir>/geomine_label/` + appends
@@ -101,8 +107,8 @@ functions are additive.
   db dir]). Needs the Stage-1 store at `geomine_label/data/geomine.sqlite`
   (bootstrapped once from `~/Documents/research/GEOmine/data/geomine.sqlite`).
   Tested 2026-11-27 in the image: `tests/test_label_gates.sh` PASS; the 2-series
-  DB → exit 6 (no store) / exit 5 (gates); real DB `--label-check` → 0 GSEs;
-  real DB `--steps=label` with a dummy key (0 work = no API call) → published
+  DB → exit 6 (no store) / exit 5 (gates); real DB `--check` → 0 GSEs;
+  real DB label run with a dummy key (0 work = no API call) → published
   annotations.csv byte-identical to GEOmine's own (md5 f1701f6b…), DB mtime
   unchanged; pending.env resume before update.
 - `tests/` — dev/integration tests (excluded from the build via `.Rbuildignore`)
@@ -472,10 +478,12 @@ Rscript -e 'library(RSQLite);
 
 ## How to run an update (one command; runbook = `.devcontainer/README.md`)
 ```sh
-.devcontainer/run.sh                            # weekly job: update,enrich,repair,finalize(,publish)(,label)
+.devcontainer/run.sh                            # weekly job: update,enrich,repair,finalize(,publish)
 .devcontainer/run.sh --steps=enrich,finalize    # any subset; any run_update.R option
 .devcontainer/run.sh --steps=publish --force    # after checking a gate refusal
-.devcontainer/run.sh --steps=label --label-check   # label plumbing, no paid call
+.devcontainer/run.sh label                      # LLM curation (separate, optional; = run_label.R)
+.devcontainer/run.sh label --check              # curation plumbing, no paid call
+.devcontainer/run.sh --label                    # update, then curation
 .devcontainer/run.sh test                       # hermetic tests
 # in the dev container: Rscript inst/scripts/run_update.R --steps=...
 # directly on the Mac (the script re-execs with the fork-safety env itself):

@@ -9,25 +9,33 @@ data stay in a host directory.
   choose *Reopen in Container*. You get a shell with R, `sqlite3` and `pandoc`,
   at `/repo`, with the data in `/repo/data`.
 - **The weekly job:** `.devcontainer/run.sh`, from cron on the Linux server.
-  It starts a throwaway container from the same image and runs the one update
-  command:
+  It starts a throwaway container from the same image and runs the update
+  command. **LLM curation is a separate command** and is off by default:
 
 ```
-.devcontainer/run.sh ──► container (image geometadb)
-                           └─ /repo/inst/scripts/run_update.R        ← the one command
-                                update → enrich → repair → finalize → publish → label
+.devcontainer/run.sh        ──► /repo/inst/scripts/run_update.R   ← the update
+                                  update → enrich → repair → finalize → publish
+.devcontainer/run.sh label  ──► /repo/inst/scripts/run_label.R    ← curation (optional)
+                                  gates → GEOmine Stage 1 (OpenAI Batch) → annotations.csv
 ```
 
 | step | what | where the code is |
 |---|---|---|
 | update, enrich, repair, finalize | new GEO series, PubMed/SRA enrichment, sample repair, VACUUM/ANALYZE/integrity | `R/` (package functions) |
 | publish | gates vs the last publish, then an atomic swap of `GEOmetadb.sqlite.gz` into the web dir | `R/publishGEOmetadb.R` |
-| label | LLM curation (GEOmine Stage 1) of the new or changed series, then `annotations.csv` | `geomine/label.sh` + vendored GEOmine in `geomine/code/` |
+| curation (`run_label.R`) | LLM curation (GEOmine Stage 1) of the new or changed series, then `annotations.csv` | `geomine/label.sh` + vendored GEOmine in `geomine/code/` |
 
-`publish` runs when `HOST_WWW_DIR` is set, and `label` when `OPENAI_API_KEY`
-is set. `label` runs last, so the OpenAI Batch wait (usually 1–2 h, at most
-~24 h) never holds up the download. The whole run holds one lock, so the
-database cannot change while it is being labelled.
+`publish` runs when `HOST_WWW_DIR` is set. Curation runs only when you ask
+for it, in one of two ways (pick one):
+
+- **its own job:** `run.sh label` (= `Rscript inst/scripts/run_label.R`), e.g.
+  a second cron line after the weekly update (`crontab.example`);
+- **at the end of the update:** `run.sh --label`, or `LABEL=1` in
+  `geometadb.env`. It runs after publish, so the OpenAI Batch wait (usually
+  1–2 h, at most ~24 h) never holds up the download.
+
+Both take the same lock as the update, so the database cannot change while it
+is being labelled, and an update and a curation run never overlap.
 
 ## Layout
 
@@ -100,8 +108,9 @@ mkdir -p /var/www/html/geo           # = HOST_WWW_DIR, writable by you
 #      rsync -avP /tmp/geomine.sqlite \
 #            server:/srv/geometadb/GEOmetadb/data/geomine_label/data/geomine.sqlite
 
-# 5. prove the label plumbing without spending (gates dry + GEOmine preflight)
-.devcontainer/run.sh --steps=label --label-check; echo "exit $?"
+# 5. curation only (skip if you don't use it): prove the plumbing without
+#    spending (gates dry + GEOmine preflight)
+.devcontainer/run.sh label --check; echo "exit $?"
 grep -E 'work list|CHECK' data/logs/cron.log | tail -3
 
 # 6. first full run by hand (prints nothing on success). The first publish has
@@ -110,7 +119,8 @@ grep -E 'work list|CHECK' data/logs/cron.log | tail -3
 tail -f data/logs/cron.log           # in another terminal
 
 # 7. cron
-crontab -e      # paste .devcontainer/crontab.example; fix the path and MAILTO
+crontab -e      # paste .devcontainer/crontab.example; fix the path and MAILTO;
+                # uncomment the curation line, or set LABEL=1 (not both)
 ```
 
 **The Stage-1 store is what makes labelling incremental.** It holds the
@@ -128,38 +138,42 @@ Set `ALWAYS_REPORT=1` to also get a weekly success line.
 
 ## Running steps by hand
 
-`run.sh` passes any options through to `run_update.R` (see its header):
+`run.sh` passes any options through to `run_update.R`, and after `label` to
+`run_label.R` (see their headers):
 
 ```sh
 .devcontainer/run.sh                                  # the weekly run
 .devcontainer/run.sh --steps=update --target=20       # load 20 new series only
 .devcontainer/run.sh --steps=enrich,finalize          # redo enrichment
 .devcontainer/run.sh --steps=publish --force          # publish after a gate refused it (checked by you)
-.devcontainer/run.sh --steps=label                    # label (and publish annotations) only
-.devcontainer/run.sh --steps=label --label-check      # label plumbing, no paid call
-.devcontainer/run.sh --steps=label --force-label      # label despite refused partition gates
+.devcontainer/run.sh --label                          # the weekly run, then curation
+.devcontainer/run.sh label                            # curation only (publishes annotations.csv)
+.devcontainer/run.sh label --check                    # curation plumbing, no paid call
+.devcontainer/run.sh label --force                    # curate despite refused partition gates
 .devcontainer/run.sh --steps=update --source=cgi --cores=1 --worklist=/data/runs/<id>/failed.txt
 .devcontainer/run.sh bash                             # shell: R, sqlite3 /data/GEOmetadb_update.sqlite
 ```
 
-In the dev container, run the same command directly:
-`Rscript inst/scripts/run_update.R --steps=...` (data in `/repo/data`).
+In the dev container, run the same commands directly:
+`Rscript inst/scripts/run_update.R --steps=...`, `Rscript inst/scripts/run_label.R`
+(data in `/repo/data`).
 
 ## Exit codes / what to do
 
 | exit | meaning | action |
 |---|---|---|
-| 0 | done (published / labelled, if configured). A few unresolved GSEs are only a warning: they are retried by the next run | none |
+| 0 | done (published / curated, if configured). A few unresolved GSEs are only a warning: they are retried by the next curation run | none |
 | 1 | error (NCBI down, R error, integrity check failed) | read the end of `logs/cron.log` or `runs/<id>/`. A rerun resumes safely; the DB itself is the resume state |
-| 3 | publish gates failed; old download still live (labelling still ran) | read the `GATE:` lines. If expected: `run.sh --steps=publish --force`. Never overrides a failed integrity check |
+| 3 | publish gates failed; old download still live (`--label` curation still ran) | read the `GATE:` lines. If expected: `run.sh --steps=publish --force`. Never overrides a failed integrity check |
 | 4 | not enough free disk for VACUUM | free space on `HOST_DATA_DIR` |
-| 5 | label gates refused the snapshot; nothing labelled (the data part is fine) | read the `GATES FAILED` lines (see below). If understood: `run.sh --steps=label --force-label` |
-| 6 | label step failed (OpenAI down, GEOmine refusal, missing store, ...); the data part is fine | read `runs/<id>/label.log`. An interrupted label run is resumed first by the next run |
-| 75 | another run still holds `.update.lock` (e.g. a long Batch wait) | none; it was skipped. The lock dies with its process, so it is never stale |
+| 5 | curation: the label gates refused the snapshot; nothing labelled (the data are fine) | read the `GATES FAILED` lines (see below). If understood: `run.sh label --force` |
+| 6 | curation failed (OpenAI down, GEOmine refusal, missing store, ...); the data are fine | read `runs/<id>/label.log`. The next curation run resumes it |
+| 75 | another update or curation run still holds `.update.lock` (e.g. a long Batch wait) | none; it was skipped. The lock dies with its process, so it is never stale |
 
-## The label step
+## Curation (the label step)
 
-`geomine/label.sh` (called by `run_update.R`) works in `geomine_label/`:
+`geomine/label.sh` (run by `run_label.R`, or by `run_update.R --label`) works
+in `geomine_label/`:
 
 1. Refreshes the working copy of the vendored GEOmine code (`geomine/code`) and
    appends the partition overlay to its `R/label_routing.R`.
@@ -175,8 +189,9 @@ In the dev container, run the same command directly:
 
 The **run id** is `stage1-auto-<snapshot timestamp>`. It comes from the data,
 not the calendar, so a killed run's in-flight Batch jobs are reattached when
-the next run resumes it (`state/pending.env`; resumed before the update, while
-the DB still has that timestamp). If GSEs stay unresolved after the repair
+it is rerun on the same DB. (`run_update.R --label` also resumes an unfinished
+one, recorded in `state/pending.env`, before updating, while the DB still has
+that timestamp.) If GSEs stay unresolved after the repair
 round, the finished labels are published anyway and the unresolved ones are
 listed again by the next run. A GSE that can never be labelled belongs in
 GEOmine's `config/stage1_known_unlabelable.txt`; that is a GEOmine commit,

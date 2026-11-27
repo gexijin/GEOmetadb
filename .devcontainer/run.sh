@@ -5,11 +5,12 @@
 # dev-container image (.devcontainer/Dockerfile).
 #
 #   .devcontainer/run.sh                  weekly run: update, enrich, repair, finalize,
-#                                         publish (when HOST_WWW_DIR is set), label
-#                                         (when OPENAI_API_KEY is set)
+#                                         publish (when HOST_WWW_DIR is set)
 #   .devcontainer/run.sh --steps=enrich,finalize      any run_update.R options
 #   .devcontainer/run.sh --steps=publish --force      publish after a gate refused it
-#   .devcontainer/run.sh --steps=label --label-check  labelling, no paid call
+#   .devcontainer/run.sh --label          the weekly run, then LLM curation (opt-in)
+#   .devcontainer/run.sh label            LLM curation only (inst/scripts/run_label.R)
+#   .devcontainer/run.sh label --check    curation plumbing, no paid call
 #   .devcontainer/run.sh build            (re)build the image (dependencies only)
 #   .devcontainer/run.sh test             hermetic tests (no network, no data)
 #   .devcontainer/run.sh bash             shell in the container
@@ -65,14 +66,15 @@ opts=(--rm --init --name "geometadb-update-$$" --user "$uidgid"
 
 if [ "${1:-}" = bash ]; then exec "$DOCKER" run -it "${opts[@]}" -w /repo "$IMAGE" bash; fi
 
+job=update; [ "${1:-}" = label ] && job=curation
 { echo; echo "===== $(date '+%F %T') run.sh $* ====="; } >> "$LOG"
 "$DOCKER" run "${opts[@]}" "$IMAGE" bash /repo/.devcontainer/entrypoint.sh "$@" >> "$LOG" 2>&1
 status=$?
 
 case $status in
-  0)  [ "${ALWAYS_REPORT:-0}" = 1 ] && echo "GEOmetadb update OK: $(grep 'summary:' "$LOG" | tail -n 1)" ;;
-  75) echo "GEOmetadb update skipped: a previous run still holds the lock (see $LOG)" ;;
-  *)  echo "GEOmetadb update FAILED (exit $status) on $(hostname)."
+  0)  [ "${ALWAYS_REPORT:-0}" = 1 ] && echo "GEOmetadb $job OK: $(grep -E 'summary:|label run .*: ok' "$LOG" | tail -n 1)" ;;
+  75) echo "GEOmetadb $job skipped: another update or curation run holds the lock (see $LOG)" ;;
+  *)  echo "GEOmetadb $job FAILED (exit $status) on $(hostname)."
       echo "  1=error, 3=publish gates failed (nothing published), 4=low disk,"
       echo "  5=label gates refused the snapshot, 6=label step failed (data part OK). Full log: $LOG"
       echo "---- last 40 log lines ----"; tail -n 40 "$LOG" ;;

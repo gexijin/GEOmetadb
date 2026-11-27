@@ -88,7 +88,7 @@ say("delta: %+d total, %+d 1a, %+d 1b", added, got[["1a"]] - prev[["1a"]],
 if (length(fail)) {
   say("GATES FAILED:"); for (f in fail) say("  - %s", f)
   if (!force) {
-    say("Not registered. If this is understood, run: run_update.R --steps=label --force-label")
+    say("Not registered. If this is understood, run: run_label.R --force")
     quit(save = "no", status = 3)
   }
   say("--force: registering despite failed gates")
