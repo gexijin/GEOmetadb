@@ -1,0 +1,19 @@
+{
+  "graphs": [{
+    "id": "http://purl.obolibrary.org/obo/mondo-mini.owl",
+    "nodes": [
+      {"id":"http://purl.obolibrary.org/obo/MONDO_0000001","lbl":"disease","type":"CLASS","meta":{}},
+      {"id":"http://purl.obolibrary.org/obo/MONDO_0000002","lbl":"alpha disease","type":"CLASS","meta":{"definition":{"val":"An alpha disorder."},"synonyms":[{"pred":"hasExactSynonym","val":"A disease"},{"pred":"hasRelatedSynonym","val":"alpha syndrome"}],"xrefs":[{"val":"DOID:2"}]}},
+      {"id":"http://purl.obolibrary.org/obo/MONDO_0000003","lbl":"beta syndrome","type":"CLASS","meta":{"synonyms":[{"pred":"hasExactSynonym","val":"shared disease"}]}},
+      {"id":"http://purl.obolibrary.org/obo/MONDO_0000004","lbl":"gamma syndrome","type":"CLASS","meta":{"synonyms":[{"pred":"hasExactSynonym","val":"shared disease"}]}},
+      {"id":"http://purl.obolibrary.org/obo/MONDO_0000005","lbl":"old alpha disorder","type":"CLASS","meta":{"deprecated":true,"basicPropertyValues":[{"pred":"http://purl.obolibrary.org/obo/IAO_0100001","val":"http://purl.obolibrary.org/obo/MONDO_0000002"}]}},
+      {"id":"http://purl.obolibrary.org/obo/MONDO_0000006","lbl":"uncertain old disorder","type":"CLASS","meta":{"deprecated":true,"basicPropertyValues":[{"pred":"http://www.geneontology.org/formats/oboInOwl#consider","val":"http://purl.obolibrary.org/obo/MONDO_0000002"}]}},
+      {"id":"http://purl.obolibrary.org/obo/MONDO_0000007","lbl":"broad inflammatory disease","type":"CLASS","meta":{"synonyms":[{"pred":"hasBroadSynonym","val":"inflammation"}]}}
+    ],
+    "edges": [
+      {"sub":"http://purl.obolibrary.org/obo/MONDO_0000002","pred":"is_a","obj":"http://purl.obolibrary.org/obo/MONDO_0000001"},
+      {"sub":"http://purl.obolibrary.org/obo/MONDO_0000003","pred":"is_a","obj":"http://purl.obolibrary.org/obo/MONDO_0000001"},
+      {"sub":"http://purl.obolibrary.org/obo/MONDO_0000004","pred":"is_a","obj":"http://purl.obolibrary.org/obo/MONDO_0000001"}
+    ]
+  }]
+}

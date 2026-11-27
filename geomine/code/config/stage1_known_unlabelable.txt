@@ -1,0 +1,11 @@
+# Stage-1 series whose label-mode brief cannot fit the model context window.
+# R/select_stage1_update.R excludes them from the update work lists so a permanent
+# failure does not keep the launcher red; their annotation rows stay `llm_fail`.
+# Each has 1,000-5,000 samples with up to ~56,000 characters of characteristics
+# PER SAMPLE; the brief's "varies across samples" block enumerates every distinct
+# value uncapped, so no sample-row cap helps. Relabel them only after the label
+# brief builder gains per-value truncation (see note.md backlog). One GSE per line.
+GSE97474   # 2,714 samples, 151 M characteristic chars
+GSE97476   # 5,066 samples, 276 M characteristic chars
+GSE97810   # 1,068 samples, 57 M characteristic chars
+GSE97948   # 1,126 samples, 60 M characteristic chars

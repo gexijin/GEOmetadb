@@ -1,0 +1,245 @@
+# Running GEOmetadb in a container (development + the weekly job)
+
+Everything in this repository runs in **one container image**, built from
+`.devcontainer/Dockerfile`. The image holds R and the dependencies only. The
+checkout is mounted at `/repo`, so `git pull` is the whole code update, and the
+data stay in a host directory.
+
+- **Development:** open the repo in VS Code (or any dev-container client) and
+  choose *Reopen in Container*. You get a shell with R, `sqlite3` and `pandoc`,
+  at `/repo`, with the data in `/repo/data`.
+- **The weekly job:** `.devcontainer/run.sh`, from cron on the Linux server.
+  It starts a throwaway container from the same image and runs the one update
+  command:
+
+```
+.devcontainer/run.sh ──► container (image geometadb)
+                           └─ /repo/inst/scripts/run_update.R        ← the one command
+                                update → enrich → repair → finalize → publish → label
+```
+
+| step | what | where the code is |
+|---|---|---|
+| update, enrich, repair, finalize | new GEO series, PubMed/SRA enrichment, sample repair, VACUUM/ANALYZE/integrity | `R/` (package functions) |
+| publish | gates vs the last publish, then an atomic swap of `GEOmetadb.sqlite.gz` into the web dir | `R/publishGEOmetadb.R` |
+| label | LLM curation (GEOmine Stage 1) of the new or changed series, then `annotations.csv` | `geomine/label.sh` + vendored GEOmine in `geomine/code/` |
+
+`publish` runs when `HOST_WWW_DIR` is set, and `label` when `OPENAI_API_KEY`
+is set. `label` runs last, so the OpenAI Batch wait (usually 1–2 h, at most
+~24 h) never holds up the download. The whole run holds one lock, so the
+database cannot change while it is being labelled.
+
+## Layout
+
+```
+<checkout>/                         mounted at /repo (read-only for the job)
+  .devcontainer/geometadb.env       your settings + keys (gitignored, chmod 600)
+  geomine/code/                     vendored GEOmine Stage-1 code (geomine/VENDORED = commit)
+HOST_DATA_DIR/  (default <checkout>/data; /data in the job, /repo/data in the dev container)
+  GEOmetadb_update.sqlite           the working database (~27 GB), updated in place
+  enrich_cache.sqlite               NCBI fetch cache (~0.5 GB): keep, it makes enrich incremental
+  annotations.csv                   published search index (one row per GSE) + annotations.info.json
+  geomine_label/                    GEOmine's working directory for the label step:
+    data/geomine.sqlite               THE Stage-1 store (bootstrap once, see below)
+    data/stage1_batch/ cache/         Batch JSONL (audit), routing-index cache, work lists
+    results/                          annotations.csv, retry lists, label_runs/<run id>.*
+    state/label_partitions.tsv        auto-registered snapshot partitions
+    state/pending.env                 a label run that has not finished (resumed first)
+    previous/                         the previously published annotations.csv
+    R/ config/ harmonization/ ...     working copy of geomine/code, refreshed every run
+  runs/<YYYYmmdd-HHMMSS>/           per run: update_progress.log, label.log, worklists, info.json
+  state/last_published.json         baseline for the next publish's gates
+  .update.lock                      held by the running job (one run at a time)
+  logs/cron.log                     everything, appended
+  tmp/                              SQLite temp space (VACUUM needs ~DB size)
+HOST_WWW_DIR/  (optional, mounted at /www)
+  GEOmetadb.sqlite.gz  .md5  GEOmetadb.info.json  previous/
+```
+
+## Requirements
+
+- **Docker.** On Linux, the user that runs cron must be in the `docker`
+  group. Docker Desktop on a Mac works too. On a Mac, keep Spotlight off the
+  data directory (`data/.metadata_never_index`).
+- **Disk:** about 60 GB free for `HOST_DATA_DIR` (27 GB DB, a 27 GB VACUUM
+  temp copy, plus slack; the label step adds ~2 GB) and about 6 GB in
+  `HOST_WWW_DIR`.
+- **Web directory** (`HOST_WWW_DIR`): it must already exist and be writable by
+  the owner of `HOST_DATA_DIR`, because the container runs as that user.
+  `run.sh` checks this before starting.
+- **RAM:** 8 GB is comfortable with `CORES=8`.
+- **Outbound network:** HTTPS to `eutils.ncbi.nlm.nih.gov`,
+  `ftp.ncbi.nlm.nih.gov` and, for labelling, `api.openai.com`.
+- **Keys:** an NCBI API key (optional, ~3× faster discovery and enrichment)
+  and an OpenAI API key (for labelling).
+
+## Set up the server (once)
+
+```sh
+# 1. code
+git clone -b data-update https://github.com/<org>/GEOmetadb.git /srv/geometadb/GEOmetadb
+cd /srv/geometadb/GEOmetadb
+
+# 2. settings
+cp .devcontainer/geometadb.env.example .devcontainer/geometadb.env
+chmod 600 .devcontainer/geometadb.env
+$EDITOR .devcontainer/geometadb.env  # NCBI_API_KEY, OPENAI_API_KEY, HOST_WWW_DIR, TZ, CORES
+mkdir -p /var/www/html/geo           # = HOST_WWW_DIR, writable by you
+
+# 3. image (~10 min)
+.devcontainer/run.sh build
+.devcontainer/run.sh test            # hermetic tests: must end "ALL PASS"
+
+# 4. data: start from the current finalized database, the enrich cache and the
+#    GEOmine Stage-1 store, copied from the machine that has them. Make
+#    consistent copies with SQLite's online backup, then rsync them:
+#      sqlite3 -readonly ~/Documents/research/GEOmine/data/geomine.sqlite \
+#              ".backup /tmp/geomine.sqlite"
+#      rsync -avP data/GEOmetadb_update.sqlite data/enrich_cache.sqlite \
+#            server:/srv/geometadb/GEOmetadb/data/
+#      rsync -avP /tmp/geomine.sqlite \
+#            server:/srv/geometadb/GEOmetadb/data/geomine_label/data/geomine.sqlite
+
+# 5. prove the label plumbing without spending (gates dry + GEOmine preflight)
+.devcontainer/run.sh --steps=label --label-check; echo "exit $?"
+grep -E 'work list|CHECK' data/logs/cron.log | tail -3
+
+# 6. first full run by hand (prints nothing on success). The first publish has
+#    no baseline: its completeness gaps become the baseline for later ones.
+.devcontainer/run.sh; echo "exit $?"
+tail -f data/logs/cron.log           # in another terminal
+
+# 7. cron
+crontab -e      # paste .devcontainer/crontab.example; fix the path and MAILTO
+```
+
+**The Stage-1 store is what makes labelling incremental.** It holds the
+~300k finished labels that are carried forward, so only new or changed
+series are sent to the model. Without it the label step fails ("no Stage-1
+store"); it never relabels everything. Once the server has the store, it is
+**the** authoritative store. Don't also run GEOmine's `run_stage1_update.sh`
+elsewhere against newer snapshots, or the two stores fork and each pays to
+label the same series. To give GEOmine the new labels, use the published
+`annotations.csv`. To give it the store itself, copy it back with
+`sqlite3 ... ".backup ..."` while no job is running.
+
+Cron emails whatever `run.sh` prints, and `run.sh` prints only on failure.
+Set `ALWAYS_REPORT=1` to also get a weekly success line.
+
+## Running steps by hand
+
+`run.sh` passes any options through to `run_update.R` (see its header):
+
+```sh
+.devcontainer/run.sh                                  # the weekly run
+.devcontainer/run.sh --steps=update --target=20       # load 20 new series only
+.devcontainer/run.sh --steps=enrich,finalize          # redo enrichment
+.devcontainer/run.sh --steps=publish --force          # publish after a gate refused it (checked by you)
+.devcontainer/run.sh --steps=label                    # label (and publish annotations) only
+.devcontainer/run.sh --steps=label --label-check      # label plumbing, no paid call
+.devcontainer/run.sh --steps=label --force-label      # label despite refused partition gates
+.devcontainer/run.sh --steps=update --source=cgi --cores=1 --worklist=/data/runs/<id>/failed.txt
+.devcontainer/run.sh bash                             # shell: R, sqlite3 /data/GEOmetadb_update.sqlite
+```
+
+In the dev container, run the same command directly:
+`Rscript inst/scripts/run_update.R --steps=...` (data in `/repo/data`).
+
+## Exit codes / what to do
+
+| exit | meaning | action |
+|---|---|---|
+| 0 | done (published / labelled, if configured). A few unresolved GSEs are only a warning: they are retried by the next run | none |
+| 1 | error (NCBI down, R error, integrity check failed) | read the end of `logs/cron.log` or `runs/<id>/`. A rerun resumes safely; the DB itself is the resume state |
+| 3 | publish gates failed; old download still live (labelling still ran) | read the `GATE:` lines. If expected: `run.sh --steps=publish --force`. Never overrides a failed integrity check |
+| 4 | not enough free disk for VACUUM | free space on `HOST_DATA_DIR` |
+| 5 | label gates refused the snapshot; nothing labelled (the data part is fine) | read the `GATES FAILED` lines (see below). If understood: `run.sh --steps=label --force-label` |
+| 6 | label step failed (OpenAI down, GEOmine refusal, missing store, ...); the data part is fine | read `runs/<id>/label.log`. An interrupted label run is resumed first by the next run |
+| 75 | another run still holds `.update.lock` (e.g. a long Batch wait) | none; it was skipped. The lock dies with its process, so it is never stale |
+
+## The label step
+
+`geomine/label.sh` (called by `run_update.R`) works in `geomine_label/`:
+
+1. Refreshes the working copy of the vendored GEOmine code (`geomine/code`) and
+   appends the partition overlay to its `R/label_routing.R`.
+2. **Registers the snapshot's 1a/1b partition** if it passes the gates (below).
+3. Runs GEOmine's `run_stage1_update.sh` unchanged. Its selector carries every
+   finished label forward and lists only the new or changed series, which go to
+   `gpt-6.2-sol` through the OpenAI Batch API. There is one repair round. The
+   step waits for the Batch to finish.
+4. Writes `results/label_run.json` (snapshot, run id, GEOmine commit, counts,
+   cost) and publishes `annotations.csv` + `annotations.info.json` into
+   `ANNOTATIONS_DIR` (default: the data directory; `/www` puts them next to
+   the download) by atomic rename. The old copy goes to `previous/`.
+
+The **run id** is `stage1-auto-<snapshot timestamp>`. It comes from the data,
+not the calendar, so a killed run's in-flight Batch jobs are reattached when
+the next run resumes it (`state/pending.env`; resumed before the update, while
+the DB still has that timestamp). If GSEs stay unresolved after the repair
+round, the finished labels are published anyway and the unresolved ones are
+listed again by the next run. A GSE that can never be labelled belongs in
+GEOmine's `config/stage1_known_unlabelable.txt`; that is a GEOmine commit,
+then re-vendor (below).
+
+Cost: the 2026-11-25 update labelled 5,613 series for $23.61 (Batch pricing).
+A week is typically ~700 new series.
+
+### Registration gates
+
+GEOmine refuses to label a snapshot whose metaInfo `creation timestamp` is
+missing from `KNOWN_LABEL_PARTITIONS` (its `R/label_routing.R`), and every run
+that changes data writes a new timestamp. `geomine/register_partition.R`
+measures the snapshot's partition with GEOmine's own code and appends it to
+`state/label_partitions.tsv` only if, compared with the largest snapshot
+already registered:
+
+| gate | default | why |
+|---|---|---|
+| total grew | n/a | GEOmetadb updates are additive |
+| new series ≤ `LABEL_MAX_NEW` | 20,000 | a week is ~700; far more means something upstream changed |
+| neither 1a nor 1b dropped by more than `LABEL_MAX_DROP` | 2,000 | sample repairs legitimately move series 1b→1a (1,390 on 2026-11-25) |
+
+GEOmine's own spending guard still applies after registration:
+`STAGE1_UPDATE_MAX_RELABEL` (2,000) caps how many already-labelled series one
+run may relabel. `geomine/partition_overlay.R` merges the TSV into the working
+copy's `KNOWN_LABEL_PARTITIONS`: hand-registered entries always win, a
+contradicting TSV row stops everything, and with no TSV the code behaves
+exactly like GEOmine. `tests/test_label_gates.sh` covers all of this.
+
+### In-place change
+
+A timestamp that is already registered but **measures differently** is always
+refused: the file changed under the same timestamp, so earlier labels under it
+describe a different file. `run_update.R` prevents this by writing a new
+timestamp whenever enrich or repair runs without update (update always writes
+one). If it happens anyway (e.g. a hand edit of the DB), resolve it in GEOmine:
+register the new triple in `KNOWN_LABEL_PARTITIONS`, relabel the affected series
+as its `CLAUDE.md` describes, and re-vendor. Or simply run an update, which
+writes a new timestamp that goes through the normal gates.
+
+## Operations
+
+- **Update the code:** `git pull` (or the optional cron line in
+  `crontab.example`). Rebuild the image only when a dependency changes:
+  `.devcontainer/run.sh build`.
+- **Update GEOmine** (prompt, model, schema, vocabulary, …): on a machine with
+  the GEOmine checkout, `geomine/vendor.sh /path/to/GEOmine`, review
+  `git diff --stat geomine/code`, run `.devcontainer/run.sh test`, commit. A
+  **schema or vocabulary bump** turns every carried-forward label into work;
+  the relabel cap then refuses the run (exit 6). That is intended: a full
+  relabel is a deliberate, hand-launched job, not a cron job.
+- **Roll back the download:** move `previous/GEOmetadb_<date>.sqlite.gz` back
+  over `GEOmetadb.sqlite.gz` and `md5sum` it into the `.md5` file. **Roll back
+  the index:** `mv geomine_label/previous/annotations.* <ANNOTATIONS_DIR>/`.
+  Neither the working DB nor the store is rolled back.
+- **Killed run:** just let the next run start. It folds any leftover WAL back
+  into the DB, loading skips series already present, and an unfinished label
+  run is resumed first.
+- **Secrets:** both keys live only in `geometadb.env` (passed with
+  `--env-file`). Logs mask them, and the published info files carry neither.
+- **Known limitation:** the pipeline is additive. Edits made on GEO after a
+  series was harvested are refreshed only for PubMed IDs (enrich) and missing
+  samples (repair).
+- **`getSQLiteFile()`** still downloads from the URL in `R/getSQLiteFile.R`.
+  Pointing it at the server is a one-time package change.

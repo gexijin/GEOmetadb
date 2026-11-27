@@ -1,0 +1,44 @@
+format-version: 1.2
+ontology: uberon
+
+[Term]
+id: UBERON:0006314
+name: bodily fluid
+def: "A fluid of an organism." []
+
+[Term]
+id: UBERON:0000178
+name: blood
+def: "A circulatory bodily fluid." []
+is_a: UBERON:0006314 ! bodily fluid
+synonym: "whole blood" EXACT []
+
+[Term]
+id: UBERON:0001969
+name: blood plasma
+def: "The liquid component of blood." []
+is_a: UBERON:0000178 {source="fixture"} ! blood
+synonym: "plasma" EXACT []
+synonym: "blood plasma" EXACT []
+
+[Term]
+id: UBERON:9000001
+name: first collision
+is_a: UBERON:0006314 ! bodily fluid
+synonym: "shared fluid" EXACT []
+
+[Term]
+id: UBERON:9000002
+name: second collision
+is_a: UBERON:0006314 ! bodily fluid
+synonym: "shared fluid" EXACT []
+
+[Term]
+id: UBERON:9000003
+name: old fluid
+is_obsolete: true
+replaced_by: UBERON:0001969
+
+[Typedef]
+id: part_of
+name: part of

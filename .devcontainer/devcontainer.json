@@ -1,0 +1,26 @@
+// Dev container for GEOmetadb. Same image as the scheduled job (.devcontainer/run.sh),
+// with the checkout at /repo, the same path the job uses. Data stay in ./data (gitignored).
+// See .devcontainer/README.md.
+{
+  "name": "GEOmetadb",
+  "build": { "dockerfile": "Dockerfile", "context": "." },
+  "workspaceMount": "source=${localWorkspaceFolder},target=/repo,type=bind",
+  "workspaceFolder": "/repo",
+  "remoteUser": "dev",
+  "updateRemoteUserUID": true,
+  "containerEnv": {
+    // VACUUM writes a full-size temporary copy of the ~27 GB DB: keep it on the data disk.
+    "SQLITE_TMPDIR": "/repo/data/tmp",
+    "TZ": "America/Chicago"
+  },
+  // Keys come from the environment of whatever starts the container (start your
+  // editor from a shell that has them, or export them inside the container).
+  "remoteEnv": {
+    "NCBI_API_KEY": "${localEnv:NCBI_API_KEY}",
+    "OPENAI_API_KEY": "${localEnv:OPENAI_API_KEY}"
+  },
+  "postCreateCommand": "mkdir -p data/tmp",
+  "customizations": {
+    "vscode": { "extensions": ["REditorSupport.r"] }
+  }
+}

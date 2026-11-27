@@ -1,0 +1,22 @@
+[
+  {
+    "gse":"GSE10","status":"ok","organism":"Homo sapiens",
+    "one_sentence_summary":"Human blood study comparing alpha disease and healthy control.",
+    "conditions_json":"[{\"type\":\"disease\",\"term\":\"Alpha disease\",\"context\":\"human\"}]",
+    "materials_json":"[{\"role\":\"assayed\",\"type\":\"biofluid\",\"term\":\"whole blood\"}]",
+    "snapshot":"fixture","schema_ver":"v7","vocab_ver":"v1"
+  },
+  {
+    "gse":"GSE11","status":"ok","organism":"Homo sapiens",
+    "one_sentence_summary":"Human tissue study of alpha disease with beta syndrome.",
+    "conditions_json":"[{\"type\":\"disease\",\"term\":\"alpha disease\",\"context\":\"human\"},{\"type\":\"disease\",\"term\":\"beta syndrome\",\"context\":\"human\"}]",
+    "materials_json":"[{\"role\":\"assayed\",\"type\":\"tissue_or_organ\",\"term\":\"liver\"}]",
+    "snapshot":"fixture","schema_ver":"v7","vocab_ver":"v1"
+  },
+  {
+    "gse":"GSE12","status":"ok","organism":"Mus musculus",
+    "one_sentence_summary":"Mouse model with old alpha disorder and gamma syndrome.",
+    "conditions_json":"[{\"type\":\"disease\",\"term\":\"old alpha disorder\",\"context\":\"animal_model\"},{\"type\":\"disease\",\"term\":\"gamma syndrome\",\"context\":\"animal_model\"}]",
+    "materials_json":"[]","snapshot":"fixture","schema_ver":"v7","vocab_ver":"v1"
+  }
+]

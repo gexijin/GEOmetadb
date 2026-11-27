@@ -46,7 +46,7 @@ publishGEOmetadb(db = file.path("data", "GEOmetadb_update.sqlite"), dest_dir,
   completeness gaps grew by at most \code{tolerance}. On the first publish
   (no \code{state} file yet) only integrity and the presence of completeness
   counts are checked; the current counts and gaps become the baseline. The scheduled job
-  (\code{docker/run.sh}, which runs \code{inst/scripts/run_update.R}) calls this
+  (\code{.devcontainer/run.sh}, which runs \code{inst/scripts/run_update.R}) calls this
   after \code{\link{finalizeGEOmetadb}}.
 }
 \value{

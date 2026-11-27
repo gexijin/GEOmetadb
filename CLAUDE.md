@@ -54,13 +54,20 @@ functions are additive.
 - `inst/scripts/run_update.R` — **THE one update command** (no other run
   scripts exist; `run_enrich.R`, `docker/update.R`, `docker/publish.sh` were
   removed 2026-11-27 as duplicates). Sources `R/` from the checkout (no
-  install), `--steps=update,enrich,repair,finalize[,publish]` (publish added by
-  default when `--dest`/`PUBLISH_DIR` is set), `--db --dest --target --batch
-  --cores --skip(0) --source --worklist --tolerance --keep-previous --force`;
-  every option also from env (STEPS, DB, PUBLISH_DIR, ...). Per run
-  `<db dir>/runs/<YYYYmmdd-HHMMSS>/` = scratch + `info.json` written LAST on
-  every exit (docker/label uses it). Redacts the API key from all output.
-  Exit 0 ok / 1 error / 3 publish gates failed / 75 locked. Lock = an
+  install), `--steps=update,enrich,repair,finalize[,publish][,label]` (publish
+  added by default when `--dest`/`PUBLISH_DIR` is set, label when
+  `OPENAI_API_KEY` is set; label runs LAST so the Batch wait never delays the
+  download; publish-gate failure still labels), `--db --dest --target --batch
+  --cores --skip(0) --source --worklist --tolerance --keep-previous --force
+  --force-label --label-check`; every option also from env (STEPS, DB,
+  PUBLISH_DIR, ...). Per run `<db dir>/runs/<YYYYmmdd-HHMMSS>/` = scratch +
+  `label.log` + `info.json` written LAST on every exit. Redacts the NCBI and
+  OpenAI keys from all output. An unfinished label run (`geomine_label/state/
+  pending.env`, same DB timestamp) is resumed BEFORE the update. enrich/repair
+  without update write a new metaInfo `creation timestamp` (update always does)
+  so labelling never sees a changed file under a labelled timestamp.
+  Exit 0 ok / 1 error / 3 publish gates failed / 5 label gates refused /
+  6 label failed (data part fine) / 75 locked. Lock = an
   EXCLUSIVE transaction on `<db dir>/.update.lock` held for the whole run
   (POSIX lock dies with the process: never stale; per kernel, so a direct
   macOS run and a Docker Desktop run are NOT mutually excluded). macOS
@@ -68,24 +75,36 @@ functions are additive.
   (The old `run_update_stream.R` crew orchestrator was **removed** 2026-07-19 —
   its bulk/CGI capability is folded into `updateGEOmetadb(source=)`; git history
   keeps it if the streaming straggler-immunity is ever wanted again.)
-- `docker/` — runs the same command in a container (Linux server via weekly
-  host cron; also works on the Mac with Docker Desktop). `Dockerfile` = R +
-  deps ONLY (build context `docker/`, `docker/run.sh build`); the checkout is
-  mounted read-only at `/repo`, so `git pull` is the code update. `run.sh`
-  (host: env from `docker/geometadb.env` [gitignored], `HOST_DATA_DIR`
-  default `<checkout>/data` → `/data`, optional `HOST_WWW_DIR` → `/www` =
-  publish target; container `geometadb-update-<pid>`, `--user` = data owner;
-  passes args through; prints only on failure for cron MAILTO),
-  `entrypoint.sh` (disk check → `run_update.R "$@"` → prune runs; the lock
-  is run_update.R's). Exit 4 low disk. `run.sh` refuses to start unless
-  `HOST_WWW_DIR` (if set) exists and is writable (Docker would create a
-  missing mount source root-owned). Working DB is
-  `GEOmetadb_update.sqlite` everywhere (`GEOmetadb.sqlite` = the read-only
-  2024 source on the dev Mac). `README.md` is the runbook. Tested 2026-11-27:
-  direct Rscript + Docker runs, lock, gate fail → `--steps=publish --force`,
-  `previous/` rotation, `--steps=enrich,finalize`.
-- `docker/label/` — separate monthly GEOmine labelling job (another session's
-  work); reads `data/GEOmetadb_update.sqlite` + newest `data/runs/*/info.json`.
+- `.devcontainer/` — **everything runs in ONE image** (`Dockerfile` = R +
+  pipeline, label and Suggests deps + pigz/sqlite3/git/pandoc; NO code, data or
+  secrets; user `dev` uid 1000 for the dev container). `devcontainer.json`
+  mounts the checkout at `/repo` (same path as the job; data `/repo/data`,
+  keys via `${localEnv:...}`). `run.sh` = host launcher for the weekly cron on
+  the Linux server (replaced `docker/` 2026-11-27): env from
+  `.devcontainer/geometadb.env` [gitignored], `HOST_DATA_DIR` default
+  `<checkout>/data` → `/data`, optional `HOST_WWW_DIR` → `/www`; container
+  `geometadb-update-<pid>` with `--init` (signals reach R), `--user` = data
+  owner; `run.sh build|test|bash`; prints only on failure for cron MAILTO;
+  refuses to start unless `HOST_WWW_DIR` (if set) exists and is writable.
+  `entrypoint.sh` (passed as the command, NOT an image ENTRYPOINT, so the dev
+  container is unaffected): disk check → `run_update.R "$@"` → prune runs.
+  Exit 4 low disk. `README.md` is the runbook (setup, store bootstrap, exit
+  codes, label gates). Working DB is `GEOmetadb_update.sqlite` everywhere.
+- `geomine/` — the `label` step (excluded from the build): `code/` = GEOmine
+  Stage-1 code vendored byte-identical at one commit (`VENDORED`; GEOmine has
+  NO git remote, re-vendor with `geomine/vendor.sh /path/to/GEOmine`),
+  `label.sh` (copies code into `<db dir>/geomine_label/` + appends
+  `partition_overlay.R` → `register_partition.R` gates → GEOmine
+  `run_stage1_update.sh` (OpenAI Batch, waits) → unresolved GSEs: publish the
+  rest via `make_report.R`, exit 2 = warning → `run_info.R` → atomic publish of
+  `annotations.csv` + `annotations.info.json` into `ANNOTATIONS_DIR` [default
+  db dir]). Needs the Stage-1 store at `geomine_label/data/geomine.sqlite`
+  (bootstrapped once from `~/Documents/research/GEOmine/data/geomine.sqlite`).
+  Tested 2026-11-27 in the image: `tests/test_label_gates.sh` PASS; the 2-series
+  DB → exit 6 (no store) / exit 5 (gates); real DB `--label-check` → 0 GSEs;
+  real DB `--steps=label` with a dummy key (0 work = no API call) → published
+  annotations.csv byte-identical to GEOmine's own (md5 f1701f6b…), DB mtime
+  unchanged; pending.env resume before update.
 - `tests/` — dev/integration tests (excluded from the build via `.Rbuildignore`)
 - `data/` — local working DBs, **gitignored** (too large to commit):
   - `GEOmetadb.sqlite` — the 18 GB 2024-03-06 source snapshot (never written to)
@@ -451,12 +470,15 @@ Rscript -e 'library(RSQLite);
 #  NCBI about the 2 series; then also source R/enrichGSE.R above.)
 ```
 
-## How to run an update (one command; runbook = `docker/README.md`)
+## How to run an update (one command; runbook = `.devcontainer/README.md`)
 ```sh
-docker/run.sh                                   # weekly job: update,enrich,repair,finalize(,publish)
-docker/run.sh --steps=enrich,finalize           # any subset; any run_update.R option
-docker/run.sh --steps=publish --force           # after checking a gate refusal
-# without Docker (macOS: the script re-execs with the fork-safety env itself):
+.devcontainer/run.sh                            # weekly job: update,enrich,repair,finalize(,publish)(,label)
+.devcontainer/run.sh --steps=enrich,finalize    # any subset; any run_update.R option
+.devcontainer/run.sh --steps=publish --force    # after checking a gate refusal
+.devcontainer/run.sh --steps=label --label-check   # label plumbing, no paid call
+.devcontainer/run.sh test                       # hermetic tests
+# in the dev container: Rscript inst/scripts/run_update.R --steps=...
+# directly on the Mac (the script re-execs with the fork-safety env itself):
 export NCBI_API_KEY=$(zsh -lic 'printf %s "$NCBI_API_KEY"')
 nohup Rscript inst/scripts/run_update.R > data/logs/manual.log 2>&1 < /dev/null & disown
 #   (`< /dev/null` matters: else the launcher hangs on stdin and gets SIGTERM'd)

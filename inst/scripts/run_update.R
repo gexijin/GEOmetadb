@@ -1,18 +1,23 @@
 #!/usr/bin/env Rscript
-# run_update.R -- THE command that updates GEOmetadb data, wherever it runs:
-# in the Docker container (docker/run.sh, cron), or directly with Rscript.
+# run_update.R -- THE command that updates GEOmetadb data, wherever it runs: in
+# the container (.devcontainer/run.sh from cron, or a shell in the dev container),
+# or directly with Rscript.
 # Runs the package code straight from this checkout (sources R/), so a
 # `git pull` is the whole code update.
 #
 #   Rscript inst/scripts/run_update.R [options]
 #
-#   --steps=LIST   comma list, run in this order (default
-#                  update,enrich,repair,finalize -- plus publish when --dest is set):
+#   --steps=LIST   comma list, run in this order (default update,enrich,repair,
+#                  finalize -- plus publish when --dest is set, plus label when
+#                  OPENAI_API_KEY is set):
 #                    update    discover new GSE, harvest from FTP, load
 #                    enrich    PubMed IDs refresh + bioproject/SRA/PubMed text
 #                    repair    complete series whose samples are missing
 #                    finalize  index, completeness, VACUUM, ANALYZE, integrity_check
 #                    publish   gates vs last publish, then atomic swap into --dest
+#                    label     GEOmine Stage-1 LLM curation of new/changed series
+#                              (geomine/label.sh; OpenAI Batch, waits for it), then
+#                              annotations.csv into ANNOTATIONS_DIR (default <db dir>)
 #   --db=FILE      working database (default <repo>/data/GEOmetadb_update.sqlite)
 #   --dest=DIR     web directory to publish GEOmetadb.sqlite.gz (+ .md5, info.json) into
 #   --target=N     series to load before stopping (default Inf)
@@ -22,21 +27,28 @@
 #   --keep-previous=N  old downloads kept in DIR/previous (default 1)
 #   --force        publish even if the count/completeness gates fail
 #                  (never if integrity is not ok)
+#   --force-label  label even if the snapshot's partition gates fail
+#   --label-check  label step without any paid call: gates (dry) + GEOmine preflight
 #
 # Every option can also come from the environment (STEPS, DB, PUBLISH_DIR,
 # TARGET, BATCH, CORES, SKIP, SOURCE, WORKLIST, COMPLETENESS_TOLERANCE,
 # KEEP_PREVIOUS, FORCE, PUBLISH_NAME); a command-line option wins.
-# NCBI_API_KEY / NCBI_EMAIL are read from the environment.
+# NCBI_API_KEY / NCBI_EMAIL / OPENAI_API_KEY are read from the environment, and
+# label settings too (LABEL_DIR, ANNOTATIONS_DIR, LABEL_MAX_NEW, LABEL_MAX_DROP,
+# STAGE1_UPDATE_MAX_RELABEL; see geomine/label.sh).
 #
 # Each run gets a directory <db dir>/runs/<YYYYmmdd-HHMMSS>/ (worklists, logs,
-# info.json -- written last; docker/label reads it to know a run finished).
+# label.log, info.json -- written last, on every exit).
 #
 # Examples:
 #   Rscript inst/scripts/run_update.R                       # update+enrich+repair+finalize
 #   Rscript inst/scripts/run_update.R --steps=enrich,finalize
 #   Rscript inst/scripts/run_update.R --steps=publish --dest=/var/www/geo --force
+#   Rscript inst/scripts/run_update.R --steps=label --label-check
 #
 # Exit status: 0 ok, 1 error, 3 publish gates failed (nothing published),
+#              5 label gates refused the snapshot (nothing labelled), 6 label step
+#              failed (the database part of the run is fine),
 #              75 another run holds the lock (<db dir>/.update.lock).
 
 ## ---- locate the checkout ------------------------------------------------------
@@ -67,7 +79,7 @@ bad <- args[!grepl("^--[a-z-]+(=.*)?$", args)]
 if (length(bad)) usage(paste("unrecognized argument(s):", paste(bad, collapse = " ")))
 cli <- setNames(sub("^--[a-z-]+=?", "", args), sub("=.*$", "", sub("^--", "", args)))
 known <- c("steps", "db", "dest", "target", "batch", "cores", "skip", "source", "worklist",
-           "tolerance", "keep-previous", "force", "name")
+           "tolerance", "keep-previous", "force", "name", "force-label", "label-check")
 if (length(setdiff(names(cli), known))) usage(paste("unknown option(s):",
                                                     paste(setdiff(names(cli), known), collapse = " ")))
 opt <- function(key, envvar, default) {
@@ -77,7 +89,9 @@ opt <- function(key, envvar, default) {
 db        <- opt("db", "DB", file.path(repo, "data", "GEOmetadb_update.sqlite"))
 dest      <- opt("dest", "PUBLISH_DIR", "")
 steps     <- strsplit(opt("steps", "STEPS", paste0("update,enrich,repair,finalize",
-                                                   if (nzchar(dest)) ",publish" else "")), ",")[[1]]
+                                                   if (nzchar(dest)) ",publish" else "",
+                                                   if (nzchar(Sys.getenv("OPENAI_API_KEY"))) ",label" else "")),
+                      ",")[[1]]
 target    <- as.numeric(opt("target", "TARGET", "Inf"))
 batch     <- as.integer(opt("batch", "BATCH", "150"))
 cores     <- as.integer(opt("cores", "CORES", "8"))
@@ -89,8 +103,11 @@ keep_prev <- as.integer(opt("keep-previous", "KEEP_PREVIOUS", "1"))
 force     <- "force" %in% names(cli) || toupper(Sys.getenv("FORCE")) %in% c("1", "TRUE", "YES")
 pub_name  <- opt("name", "PUBLISH_NAME", "GEOmetadb.sqlite.gz")
 api_key   <- Sys.getenv("NCBI_API_KEY")
+force_label <- "force-label" %in% names(cli)
+label_check <- "label-check" %in% names(cli)
+label_dir <- Sys.getenv("LABEL_DIR", file.path(dirname(db), "geomine_label"))
 
-all_steps <- c("update", "enrich", "repair", "finalize", "publish")
+all_steps <- c("update", "enrich", "repair", "finalize", "publish", "label")
 steps <- intersect(all_steps, trimws(steps))           # canonical order
 if (!length(steps)) usage("no valid --steps")
 if ("publish" %in% steps && !nzchar(dest)) usage("publish needs --dest=DIR (or PUBLISH_DIR)")
@@ -103,7 +120,7 @@ if ("publish" %in% steps && !dir.exists(dest)) usage(paste("--dest does not exis
 ## Docker runs, or all direct runs; not a direct macOS run vs a Docker Desktop one.)
 dir.create(dirname(db), recursive = TRUE, showWarnings = FALSE)
 lock_con <- dbConnect(SQLite(), file.path(dirname(db), ".update.lock"), synchronous = NULL)
-dbExecute(lock_con, "PRAGMA busy_timeout = 0")
+invisible(dbExecute(lock_con, "PRAGMA busy_timeout = 0"))
 if (!isTRUE(tryCatch({ dbExecute(lock_con, "BEGIN EXCLUSIVE"); TRUE }, error = function(e) FALSE))) {
     cat(sprintf("[%s] another GEOmetadb update holds %s -- exiting\n",
                 format(Sys.time(), "%Y-%m-%d %H:%M:%S"), file.path(dirname(db), ".update.lock")),
@@ -123,6 +140,8 @@ version <- tryCatch(read.dcf(file.path(repo, "DESCRIPTION"), "Version")[1, 1],
 redact <- function(x) {
     x <- gsub("api_key=[^&'\" \t\r\n]+", "api_key=REDACTED", x)
     if (nchar(api_key) >= 8) x <- gsub(api_key, "REDACTED", x, fixed = TRUE)
+    ok <- Sys.getenv("OPENAI_API_KEY")
+    if (nchar(ok) >= 8) x <- gsub(ok, "REDACTED", x, fixed = TRUE)
     x
 }
 say <- function(...) cat(sprintf("[%s] %s\n", format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
@@ -151,6 +170,20 @@ finish <- function(status, code) {
 step <- function(what, expr) tryCatch(quiet_warnings(expr), error = function(e) {
     say("ERROR in %s: %s", what, conditionMessage(e)); finish(paste("error in", what), 1L) })
 
+## The label step: geomine/label.sh (see its header). Output streams to this log;
+## GEOmine's full output goes to <run dir>/label.log. Returns label.sh's exit code.
+db_timestamp <- function() {
+    con <- dbConnect(SQLite(), db, flags = SQLITE_RO); on.exit(dbDisconnect(con))
+    dbGetQuery(con, "SELECT value FROM metaInfo WHERE name='creation timestamp'")$value[1]
+}
+run_label <- function(mode) {
+    Sys.setenv(GEOMETADB_DB = db, LABEL_DIR = label_dir,
+               LABEL_LOG = file.path(run_dir, "label.log"))
+    st <- suppressWarnings(system2("bash", c(shQuote(file.path(repo, "geomine", "label.sh")), mode),
+                                   stdout = "", stderr = ""))
+    if (is.null(st) || is.na(st)) 1L else as.integer(st)
+}
+
 counts <- function() {
     con <- dbConnect(SQLite(), db); on.exit(dbDisconnect(con))
     vapply(c("gse", "gsm", "gpl"), function(t)
@@ -169,6 +202,18 @@ for (f in c(db, cache)) if (file.exists(f)) {
 before <- if (file.exists(db)) counts() else c(gse = 0, gsm = 0, gpl = 0)
 say("run %s: steps=%s db=%s | gse=%d gsm=%d gpl=%d", run_id, paste(steps, collapse = ","),
     db, before[["gse"]], before[["gsm"]], before[["gpl"]])
+
+## ---- an unfinished label run (killed while its Batch was out) goes first ----------
+## Its run id comes from the DB timestamp, which is unchanged since: resuming
+## reattaches to the in-flight batches instead of paying for them again.
+pending <- file.path(label_dir, "state", "pending.env")
+if ("label" %in% steps && "update" %in% steps && !label_check && file.exists(pending)) {
+    p_ts <- sub("^SNAPSHOT_TS=", "", grep("^SNAPSHOT_TS=", readLines(pending), value = TRUE))
+    if (length(p_ts) && identical(p_ts[1], db_timestamp())) {
+        say("resuming the unfinished label run for '%s' before updating", p_ts[1])
+        info$label_resumed <- list(snapshot = p_ts[1], exit = run_label("run"))
+    }
+}
 
 ## ---- update (+ enrich/repair, which updateGEOmetadb runs after loading) --------------
 if ("update" %in% steps) {
@@ -190,6 +235,14 @@ if ("update" %in% steps) {
         step("repair", repairGSE(db, cache = cache, batch = batch, cores = cores,
                                  source = src, api_key = api_key,
                                  log_file = file.path(run_dir, "update_progress.log")))
+    ## A new data state gets a new timestamp (updateGEOmetadb sets it itself), so
+    ## the label step never sees a changed file under an already-labelled timestamp.
+    if (any(c("enrich", "repair") %in% steps)) {
+        con <- dbConnect(SQLite(), db)
+        dbExecute(con, "UPDATE metaInfo SET value=? WHERE name='creation timestamp'",
+                  params = list(format(Sys.time(), "%Y-%m-%d %H:%M:%S")))
+        dbDisconnect(con)
+    }
 }
 after <- counts()
 info$counts <- as.list(after)
@@ -212,6 +265,7 @@ say("summary: +%d series, +%d samples, +%d platforms -> gse=%d gsm=%d gpl=%d",
     info$added$gse, info$added$gsm, info$added$gpl, after[["gse"]], after[["gsm"]], after[["gpl"]])
 
 ## ---- publish ----------------------------------------------------------------------
+pub_failed <- FALSE
 if ("publish" %in% steps) {
     pub <- step("publish", publishGEOmetadb(
         db, dest_dir = dest, name = pub_name, integrity = fin$integrity,
@@ -223,7 +277,23 @@ if ("publish" %in% steps) {
         say("PUBLISH GATES FAILED -- nothing published:")
         for (f in pub$failures) say("  - %s", f)
         say("check runs/%s, then rerun with --steps=publish --force to publish anyway", run_id)
-        finish("gates_failed", 3L)
+        pub_failed <- TRUE                     # still label: the data are fine
     }
 }
+
+## ---- label (last: the download is not held up by the OpenAI Batch wait) ---------------
+lab <- 0L
+if ("label" %in% steps) {
+    mode <- if (label_check) "check" else if (force_label) "force" else "run"
+    say("label (%s): GEOmine Stage-1 curation; full output in runs/%s/label.log", mode, run_id)
+    lab <- run_label(mode)
+    lr <- file.path(label_dir, "results", "label_run.json")
+    info$label <- list(mode = mode, exit = lab,
+                       run = if (mode != "check" && lab %in% c(0L, 2L) && file.exists(lr))
+                                 jsonlite::read_json(lr))
+    if (lab == 2L) warns <- c(warns, "label: some GSEs unresolved (retried next run)")
+}
+if (pub_failed) finish("gates_failed", 3L)
+if (lab == 3L)  finish("label_gates_failed", 5L)
+if (!lab %in% c(0L, 2L)) finish("error in label", 6L)
 finish("ok", 0L)

@@ -1,0 +1,31 @@
+# LLM price list, USD per 1,000,000 tokens. Edit to match your billing.
+# Leave a cell blank if you do not have that rate; a (provider, model, tier) with no
+# input/output rate is reported in tokens only and excluded from the cost totals.
+#
+# Keyed by provider + model + tier because the same model name is priced
+# differently per provider, and Batch is billed at a discount. Usage rows written
+# before Nov 2026 carry no provider/tier; R/llm_cost.R reads those as
+# azure/standard, which is what every one of them was.
+#
+# cached_input_usd_per_1m applies to the cached portion of the prompt (the
+# usage.input_tokens_details.cached_tokens the API reports); if blank it falls
+# back to the full input rate. Reasoning tokens are already counted inside
+# output_tokens by the Responses API, so they are NOT billed separately here.
+#
+# cache_write_*: OpenAI direct bills prompt-cache WRITES (usage
+# input_tokens_details.cache_write_tokens, split by TTL). llm_cost.R treats write
+# tokens as a subset of input_tokens billed at the write rate instead of the input
+# rate; write tokens with no TTL split are billed at the higher 12h rate. Both
+# choices over-report rather than under-report.
+#
+# gpt-5.6-sol on Azure labelled every Stage-1 row through Sep 2026. gpt-6.2-sol on
+# OpenAI direct is the model for new Stage-1 labels from Nov 2026 (rates checked
+# 2026-11-25 at https://developers.openai.com/api/docs/pricing; Batch = 50%).
+# gpt-5.6-luna is the ad-hoc chat_azure() default. gpt-5.6-terra is listed for
+# completeness; no such deployment exists on the Azure endpoint.
+provider,model,tier,input_usd_per_1m,cached_input_usd_per_1m,output_usd_per_1m,cache_write_30m_usd_per_1m,cache_write_12h_usd_per_1m
+azure,gpt-5.6-sol,standard,5.00,0.50,30.00,,
+azure,gpt-5.6-terra,standard,2.50,0.25,15.00,,
+azure,gpt-5.6-luna,standard,1.00,0.10,6.00,,
+openai,gpt-6.2-sol,standard,2.00,0.10,10.00,2.50,5.00
+openai,gpt-6.2-sol,batch,1.00,0.05,5.00,1.25,2.50

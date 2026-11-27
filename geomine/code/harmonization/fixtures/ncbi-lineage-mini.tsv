@@ -1,0 +1,7 @@
+normalized_name	raw_names_json	taxids	taxid	lineage	match_status	matched_name	matched_name_class
+arabidopsis thaliana	["Arabidopsis thaliana"]	3702	3702	plant	unique	Arabidopsis thaliana	scientific name
+bos taurus	["Bos taurus"]	9913	9913	animal	unique	Bos taurus	scientific name
+escherichia coli	["Escherichia coli"]	562	562	microbe	unique	Escherichia coli	scientific name
+homo sapiens	["Homo sapiens"]	9606	9606	animal	unique	Homo sapiens	scientific name
+marine metagenome	["marine metagenome"]	408172	408172	other	unique	marine metagenome	scientific name
+mus musculus	["Mus musculus"]	10090	10090	animal	unique	Mus musculus	scientific name

@@ -47,7 +47,9 @@ Two exported functions do the whole job:
   and swap it in as the public download (atomic rename, `.md5`, info file).
 
 All of this is one command, `inst/scripts/run_update.R`, which the scheduled
-Docker job (`docker/run.sh`, see `docker/README.md`) runs weekly.
+container job (`.devcontainer/run.sh`, see `.devcontainer/README.md`) runs
+weekly. The same command's optional `label` step adds LLM curation of the new
+series (GEOmine Stage 1, vendored in `geomine/`) and publishes `annotations.csv`.
 
 The design is **additive, resumable, and idempotent**: the source database is
 never modified, series already present are skipped, and the database itself is
@@ -131,15 +133,16 @@ updateGEOmetadb(target = Inf)
 ```
 
 In practice an update is run with the repository's one update command, either
-in the Docker container (the scheduled weekly job; see `docker/README.md`):
+in the container (the scheduled weekly job; see `.devcontainer/README.md`):
 
 ```sh
-docker/run.sh                              # update, enrich, repair, finalize (+ publish)
-docker/run.sh --steps=enrich,finalize      # any subset of the steps
+.devcontainer/run.sh                          # update, enrich, repair, finalize (+ publish, label)
+.devcontainer/run.sh --steps=enrich,finalize  # any subset of the steps
 ```
 
-or directly with `Rscript` from the checkout (it sources `R/`, so no install is
-needed, and handles the macOS fork-safety environment):
+or with `Rscript` from the checkout, in a shell of the dev container
+(`.devcontainer/devcontainer.json`) or directly on the host (it sources `R/`, so
+no install is needed, and handles the macOS fork-safety environment):
 
 ```sh
 export NCBI_API_KEY=...

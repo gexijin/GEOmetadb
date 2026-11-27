@@ -33,5 +33,5 @@ vignettes/GEOmetadb_demo.sqlite*
 memory/
 /data
 
-# Docker job settings (holds the NCBI API key)
-docker/geometadb.env
+# Container job settings (hold the NCBI and OpenAI keys)
+.devcontainer/geometadb.env
