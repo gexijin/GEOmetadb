@@ -15,7 +15,7 @@
 #   docker/run.sh test             hermetic tests (no network, no data)
 #   docker/run.sh bash             shell in the container
 #
-# Settings: docker/geometadb.env (copy geometadb.env.example; gitignored).
+# Settings: docker/geometadb.env (gitignored; template in docker/README.md, "Settings").
 # Full output is appended to $HOST_DATA_DIR/logs/cron.log. Prints NOTHING on
 # success and a short summary otherwise, so cron's MAILTO mails you only when
 # something went wrong (ALWAYS_REPORT=1 also reports success).

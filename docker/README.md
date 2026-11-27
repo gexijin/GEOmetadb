@@ -89,9 +89,9 @@ git clone -b data-update https://github.com/<org>/GEOmetadb.git /srv/geometadb/G
 cd /srv/geometadb/GEOmetadb
 
 # 2. settings
-cp docker/geometadb.env.example docker/geometadb.env
-chmod 600 docker/geometadb.env
-$EDITOR docker/geometadb.env  # NCBI_API_KEY, OPENAI_API_KEY, HOST_WWW_DIR, TZ, CORES
+$EDITOR docker/geometadb.env         # create it from the template in "Settings" below:
+                                     # NCBI_API_KEY, OPENAI_API_KEY, HOST_WWW_DIR, TZ, CORES
+chmod 600 docker/geometadb.env       # it holds the keys
 mkdir -p /var/www/html/geo           # = HOST_WWW_DIR, writable by you
 
 # 3. image (~10 min)
@@ -135,6 +135,72 @@ label the same series. To give GEOmine the new labels, use the published
 
 Cron emails whatever `run.sh` prints, and `run.sh` prints only on failure.
 Set `ALWAYS_REPORT=1` to also get a weekly success line.
+
+## Settings (`docker/geometadb.env`)
+
+`run.sh` reads its settings from `docker/geometadb.env` (or the file named by
+`GEOMETADB_ENV`). The file is gitignored because it holds the keys, so it is
+not in the checkout: create it from this template. Every line is optional;
+with no file at all, `run.sh` updates `<checkout>/data` without publishing.
+
+```sh
+# geometadb.env -- settings for docker/run.sh and the container (gitignored; holds keys).
+# Plain KEY=value lines only: read both by bash and by `docker --env-file`
+# (no quotes, no spaces around =, no $VAR expansion).
+
+# ---- host side (run.sh) --------------------------------------------------------
+# Data directory: GEOmetadb_update.sqlite, enrich_cache.sqlite, geomine_label/,
+# runs/, state/, logs/ (~60 GB free needed). Default: data/ in this checkout.
+#HOST_DATA_DIR=/srv/geometadb/data
+# Web directory to publish GEOmetadb.sqlite.gz (+ .md5, GEOmetadb.info.json,
+# previous/) into. Leave unset to update without publishing (e.g. on a laptop).
+#HOST_WWW_DIR=/var/www/html/geo
+IMAGE=geometadb:latest
+# Optional resource caps so the job can't starve the web server
+#DOCKER_CPUS=8
+#DOCKER_MEMORY=16g
+# 1 = also print a line on success (cron then mails every week)
+ALWAYS_REPORT=0
+# Run directories kept in HOST_DATA_DIR/runs
+KEEP_RUNS=8
+
+# ---- container side (inst/scripts/run_update.R) --------------------------------
+# NCBI E-utilities key (10 req/s instead of 3); paste the value itself here
+NCBI_API_KEY=
+# Contact address NCBI asks E-utilities clients to send with requests
+NCBI_EMAIL=
+TZ=America/Chicago
+# Parallel FTP fetches / pigz threads, and series per DB commit
+CORES=8
+BATCH=150
+# Newest N accessions held back from FTP (0 is right for a weekly job:
+# anything not yet mirrored is simply found again next week)
+SKIP=0
+# Default: update,enrich,repair,finalize (+ publish when HOST_WWW_DIR is set)
+#STEPS=update,enrich,repair,finalize,publish
+# Publish gate: allowed growth in "real" completeness gaps vs last publish
+COMPLETENESS_TOLERANCE=50
+# Old downloads kept in HOST_WWW_DIR/previous
+KEEP_PREVIOUS=1
+# Working database file name inside HOST_DATA_DIR (normally leave as is; NOT
+# GEOmetadb.sqlite -- in this repo that is the read-only 2024 source snapshot)
+DB_FILE=GEOmetadb_update.sqlite
+
+# ---- LLM curation (inst/scripts/run_label.R = `run.sh label`; OFF by default) ---
+# 1 = the weekly run also curates the new series at its end (same as run.sh --label).
+# Alternatively leave 0 and schedule `run.sh label` on its own (crontab.example).
+LABEL=0
+# OpenAI key: labels with gpt-6.2-sol through the OpenAI Batch API (half price).
+OPENAI_API_KEY=
+# Where annotations.csv + annotations.info.json are published (a container path).
+# Default: the data directory (/data). /www = HOST_WWW_DIR, next to the download.
+#ANNOTATIONS_DIR=/www
+# Registration gates for a new snapshot, against the largest registered one
+LABEL_MAX_NEW=20000
+LABEL_MAX_DROP=2000
+# GEOmine's own spending guard: max already-labelled GSEs relabelled per run
+STAGE1_UPDATE_MAX_RELABEL=2000
+```
 
 ## Running steps by hand
 
